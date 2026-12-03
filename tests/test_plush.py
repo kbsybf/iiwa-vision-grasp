@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from app.pipeline import DEMO_CONFIG, demo, replay
+from pipeline import DEMO_CONFIG, demo, replay
 
 
 class PlushReplayTests(unittest.TestCase):
@@ -47,6 +47,14 @@ class PlushReplayTests(unittest.TestCase):
         t[:3, 3] = [0, 0, 0]
         r = replay(bg, z, dict(DEMO_CONFIG, T_world_camera=t))
         self.assertEqual(r["grasp"]["reason"], "tcp_uncalibrated")
+
+    def test_reject_blocks_grasp(self):
+        bg, _ = demo()
+        r = replay(bg, bg, DEMO_CONFIG)
+        self.assertEqual(r["grasp"]["status"], "blocked")
+        self.assertEqual(r["grasp"]["reason"], "no_candidate")
+        self.assertEqual(r["grasp"]["detail"], "empty")
+        self.assertNotIn("plan", r)
 
     def test_full_chain_with_measured_tool(self):
         bg, z = demo()

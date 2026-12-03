@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.attempts import append_attempt, read_attempts, summarize
+from trials import append_attempt, read_attempts, summarize
 
 
 def row(group="固定", result="成功", failure="无", error=3.0, **extra):

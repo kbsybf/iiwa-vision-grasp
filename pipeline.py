@@ -1,4 +1,4 @@
-"""Replay a recorded pair or synthetic frame. Produces measurements only."""
+"""Offline entry: one depth frame in, candidate point and step plan out. No robot connection."""
 import argparse
 import json
 from pathlib import Path
@@ -10,11 +10,13 @@ from perception.plush import candidate
 
 def _grasp(result, config):
     """Attach the World surface point, TCP target and step plan when the inputs allow it."""
+    if result["status"] != "candidate":
+        result["grasp"] = {"status": "blocked", "reason": "no_candidate",
+                           "detail": result.get("reason", "")}
+        return result
     extrinsic = config.get("T_world_camera")
     if extrinsic is None:
         result["grasp"] = {"status": "blocked", "reason": "no_extrinsics"}
-        return result
-    if result["status"] != "candidate":
         return result
     t_world_camera = validate_rigid(extrinsic, "T_world_camera")
     surface = (t_world_camera @ [*result["camera_mm"], 1])[:3]
