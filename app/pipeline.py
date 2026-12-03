@@ -3,7 +3,31 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
+from grasp.pose import tcp_target, validate_rigid
+from grasp.sequence import plan
 from perception.plush import candidate
+
+
+def _grasp(result, config):
+    """Attach the World surface point, TCP target and step plan when the inputs allow it."""
+    extrinsic = config.get("T_world_camera")
+    if extrinsic is None:
+        result["grasp"] = {"status": "blocked", "reason": "no_extrinsics"}
+        return result
+    if result["status"] != "candidate":
+        return result
+    t_world_camera = validate_rigid(extrinsic, "T_world_camera")
+    surface = (t_world_camera @ [*result["camera_mm"], 1])[:3]
+    result["world_surface_mm"] = surface.tolist()
+    if config.get("T_grasp_tcp") is None:
+        result["grasp"] = {"status": "blocked", "reason": "tcp_uncalibrated",
+                           "detail": "先按 KUKA 流程测工具 TCP，填入 T_grasp_tcp"}
+        return result
+    pose = tcp_target(surface, config.get("yaw_deg", 0.0), config["T_grasp_tcp"],
+                      config.get("grasp_depth_mm", 0.0))
+    result["grasp"] = {"status": "ok", **pose}
+    result["plan"] = plan(pose["T_world_tcp"], config.get("place_mm"), config.get("plan"))
+    return result
 
 
 def replay(bg, current, config):
@@ -13,16 +37,7 @@ def replay(bg, current, config):
     result = candidate(bg, current, config["intrinsics"], config["thresholds"])
     result["source"] = source
     result["frame_id"] = config["frame_id"]
-    if "T_world_camera" in config:
-        T = np.asarray(config["T_world_camera"], dtype=float)
-        if (T.shape != (4, 4) or not np.isfinite(T).all()
-                or not np.allclose(T[3], [0, 0, 0, 1])
-                or not np.allclose(T[:3,:3].T @ T[:3,:3], np.eye(3), atol=1e-5)
-                or not np.isclose(np.linalg.det(T[:3,:3]), 1, atol=1e-5)):
-            raise ValueError("invalid rigid T_world_camera")
-        if result["status"] == "candidate":
-            result["world_surface_mm"] = (T @ [*result["camera_mm"], 1])[:3].tolist()
-    return result
+    return _grasp(result, config)
 
 
 DEMO_CONFIG = {"source": "synthetic", "frame_id": "demo-01",
@@ -46,9 +61,14 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--demo", action="store_true")
     group.add_argument("--record", type=Path, help="JSON metadata; frames_npz relative to this file")
+    parser.add_argument("--config", type=Path,
+                        help="JSON overriding the demo config, e.g. extrinsics and TCP")
     args = parser.parse_args()
     if args.demo:
-        result = replay(*demo(), DEMO_CONFIG)
+        config = dict(DEMO_CONFIG)
+        if args.config:
+            config.update(json.loads(args.config.read_text(encoding="utf-8-sig")))
+        result = replay(*demo(), config)
     else:
         config = json.loads(args.record.read_text(encoding="utf-8-sig"))
         with np.load(args.record.parent / config["frames_npz"], allow_pickle=False) as frames:

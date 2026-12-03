@@ -1,0 +1,20 @@
+{
+  "_note": "用 --config 覆盖 app.pipeline --demo 的默认配置。三处 null 必须换成实测值，否则链路停在对应的检查点。",
+  "_T_world_camera": "D3-D5 手眼标定的相机系到 KUKA World 矩阵，平移单位 mm，列向量左乘",
+  "T_world_camera": null,
+  "_T_grasp_tcp": "D1-D2 工具 TCP 标定结果：抓取系(原点在表面点、Z 沿接近方向朝下)到控制柜 TCP 的 4x4 矩阵",
+  "T_grasp_tcp": null,
+  "yaw_deg": 0.0,
+  "grasp_depth_mm": 0.0,
+  "_place_mm": "固定放置位，World 坐标 mm；留 null 只生成到抬升为止的序列",
+  "place_mm": null,
+  "plan": {
+    "pre_grasp_mm": 100.0,
+    "lift_mm": 60.0,
+    "descend_mm_s": 5.0,
+    "transfer_mm_s": 50.0,
+    "close_percent": 0,
+    "open_percent": 100,
+    "transfer_motion": "lin"
+  }
+}

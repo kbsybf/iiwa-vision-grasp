@@ -81,7 +81,17 @@ def candidate(background, current, intrinsics, policy):
     score = distance / (1 + std / policy["max_std_mm"])
     v, u = np.unravel_index(np.argmax(np.where(allowed, score, -1)), z.shape)
     depth = float(np.median(z[v-2:v+3, u-2:u+3]))
+    roi = [int(value) for value in stats[ids[0], :4]]
+    x, y, w, h = roi
+    # Holes are invisible to a mask built from valid depth, so measure them in the ROI box.
+    background_in_roi = bg_ok[y:y+h, x:x+w]
+    depth_in_roi = np.isfinite(z[y:y+h, x:x+w]) & (z[y:y+h, x:x+w] > 0)
+    expected = int(background_in_roi.sum())
+    invalid_ratio = 1.0 - float((depth_in_roi & background_in_roi).sum()) / expected if expected else 0.0
     return {"status": "candidate", "uv_px": [int(u), int(v)],
             "camera_mm": (ray[v, u] * depth).tolist(),
             "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
-            "roi_xywh": stats[ids[0], :4].tolist()}
+            "surface_height_mm": float(np.median(height[target])),
+            "mask_px": int(target.sum()), "roi_invalid_depth_ratio": round(invalid_ratio, 4),
+            "roi_xywh": roi}
+

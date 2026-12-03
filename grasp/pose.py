@@ -1,0 +1,115 @@
+"""Grasp pose composition. All translations are millimetres, frame is KUKA World."""
+import math
+
+import numpy as np
+
+# A top-down grasp puts the tool Z axis along World -Z, which is a 180 deg roll.
+TOOL_Z_DOWN_RAD = math.pi
+
+
+def validate_rigid(matrix, name):
+    """Return matrix as a 4x4 float array, or raise ValueError."""
+    if matrix is None:
+        raise ValueError(f"{name} is missing")
+    array = np.asarray(matrix, dtype=float)
+    if array.shape != (4, 4) or not np.isfinite(array).all():
+        raise ValueError(f"{name} must be a finite 4x4 matrix")
+    if not np.allclose(array[3], [0, 0, 0, 1], atol=1e-9):
+        raise ValueError(f"{name} bottom row must be 0 0 0 1")
+    rotation = array[:3, :3]
+    if not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5):
+        raise ValueError(f"{name} rotation is not orthonormal")
+    if not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-5):
+        raise ValueError(f"{name} rotation is not right-handed")
+    return array
+
+
+def translate(offset_mm):
+    matrix = np.eye(4)
+    matrix[:3, 3] = np.asarray(offset_mm, dtype=float)
+    return matrix
+
+
+def _rot_z(angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rot_x(angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def tool_rotation(yaw_deg):
+    """Rotation whose Z axis points down in World; yaw_deg turns the fingers about World Z."""
+    if not math.isfinite(yaw_deg):
+        raise ValueError("yaw_deg must be finite")
+    return _rot_z(math.radians(yaw_deg)) @ _rot_x(TOOL_Z_DOWN_RAD)
+
+
+def euler_zyx(rotation):
+    """Intrinsic ZYX angles in radians, matching Rotation.from_euler('ZYX') and KUKA A/B/C."""
+    r = np.asarray(rotation, dtype=float)
+    if r.shape != (3, 3) or not np.isfinite(r).all():
+        raise ValueError("expected a finite 3x3 rotation")
+    cos_b = math.hypot(r[0, 0], r[1, 0])
+    if cos_b > 1e-9:
+        first = (math.atan2(r[1, 0], r[0, 0]), math.atan2(-r[2, 0], cos_b),
+                 math.atan2(r[2, 1], r[2, 2]))
+    else:
+        # Gimbal lock: only the sum or difference of the outer angles is defined.
+        beta = math.pi / 2 if r[2, 0] < 0 else -math.pi / 2
+        sign = 1.0 if beta > 0 else -1.0
+        first = (math.atan2(-r[0, 1], sign * r[0, 2]), beta, 0.0)
+    for candidate in (first, (first[0] + math.pi, math.pi - first[1], first[2] + math.pi)):
+        rebuilt = _rot_z(candidate[0]) @ (np.array([[math.cos(candidate[1]), 0, math.sin(candidate[1])],
+                                                    [0, 1, 0],
+                                                    [-math.sin(candidate[1]), 0, math.cos(candidate[1])]])
+                                          @ _rot_x(candidate[2]))
+        if np.allclose(rebuilt, r, atol=1e-6):
+            return [float(angle) for angle in candidate]
+    raise ValueError("rotation does not decompose as ZYX")
+
+
+def pose_from_xyz_abc(xyz_mm, abc_rad):
+    matrix = np.eye(4)
+    a, b, c = (float(angle) for angle in abc_rad)
+    matrix[:3, :3] = (_rot_z(a)
+                      @ np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0],
+                                  [-math.sin(b), 0, math.cos(b)]])
+                      @ _rot_x(c))
+    matrix[:3, 3] = np.asarray(xyz_mm, dtype=float)
+    return matrix
+
+
+def tcp_target(surface_world_mm, yaw_deg, t_grasp_tcp, grasp_depth_mm=0.0):
+    """Build T_world_tcp from a surface point, the finger yaw and a measured T_grasp_tcp.
+
+    T_grasp_tcp maps the grasp frame (origin on the surface point, Z down along the
+    approach, Y between the fingers) to the TCP the controller will be commanded with.
+    It must come from a real tool measurement: with tool data still at the flange
+    (/Tcp1 under Gripper (Root)) the whole target is short by the gripper length.
+    grasp_depth_mm is positive when the TCP should go past the surface point.
+    """
+    point = np.asarray(surface_world_mm, dtype=float)
+    if point.shape != (3,) or not np.isfinite(point).all():
+        raise ValueError("surface_world_mm must be three finite numbers")
+    if not math.isfinite(grasp_depth_mm):
+        raise ValueError("grasp_depth_mm must be finite")
+    t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
+
+    t_world_grasp = np.eye(4)
+    t_world_grasp[:3, :3] = tool_rotation(yaw_deg)
+    t_world_grasp[:3, 3] = point
+    t_world_tcp = t_world_grasp @ translate([0.0, 0.0, grasp_depth_mm]) @ t_grasp_tcp
+    t_world_tcp = validate_rigid(t_world_tcp, "T_world_tcp")
+
+    result = {
+        "T_world_tcp": t_world_tcp.tolist(),
+        "xyz_mm": t_world_tcp[:3, 3].tolist(),
+        "xyz_m": (t_world_tcp[:3, 3] / 1000.0).tolist(),
+        "abc_rad": euler_zyx(t_world_tcp[:3, :3]),
+    }
+    if float(np.linalg.norm(t_grasp_tcp[:3, 3])) < 1.0:
+        result["warning"] = "T_grasp_tcp 平移接近 0，可能仍是法兰中心，先做工具 TCP 标定"
+    return result
