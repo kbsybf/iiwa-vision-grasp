@@ -1,0 +1,87 @@
+"""Single-target offline depth processing; all geometry is in millimetres."""
+import cv2
+import numpy as np
+
+
+def rays(shape, intrinsics):
+    fx, fy, cx, cy = np.asarray(intrinsics, dtype=float)
+    if not np.all(np.isfinite(intrinsics)) or min(fx, fy) <= 0:
+        raise ValueError("invalid camera intrinsics")
+    v, u = np.indices(shape)
+    return np.stack(((u - cx) / fx, (v - cy) / fy, np.ones(shape)), axis=-1)
+
+
+def table_plane(points, tolerance):
+    """Fit on empty-table points, with the normal pointing toward the camera."""
+    rng = np.random.default_rng(41)
+    if len(points) > 6000:
+        points = points[rng.choice(len(points), 6000, replace=False)]
+    if len(points) < 30:
+        return None
+    best_count, best = 0, None
+    for _ in range(100):
+        a, b, c = points[rng.choice(len(points), 3, replace=False)]
+        normal = np.cross(b - a, c - a)
+        length = np.linalg.norm(normal)
+        if length < 1e-8:
+            continue
+        inside = np.abs((points - a) @ (normal / length)) <= tolerance
+        if inside.sum() > best_count:
+            best_count, best = inside.sum(), inside
+    if best_count < 0.6 * len(points):
+        return None
+    pts = points[best]
+    center = pts.mean(axis=0)
+    _, singular, axes = np.linalg.svd(pts - center, full_matrices=False)
+    if singular[1] < 1e-6:
+        return None
+    normal = axes[-1]
+    if normal @ center > 0:
+        normal = -normal
+    return normal, -float(normal @ center)
+
+
+def candidate(background, current, intrinsics, policy):
+    bg, z = (np.asarray(a, dtype=float) for a in (background, current))
+    if bg.ndim != 2 or z.shape != bg.shape or min(z.shape) < 5:
+        raise ValueError("expected two aligned 2D depth frames")
+    ray = rays(z.shape, intrinsics)
+    for key in ("plane_tol_mm", "min_height_mm", "min_delta_mm", "max_std_mm",
+                "min_clearance_px", "min_area_px"):
+        if not np.isfinite(policy[key]) or policy[key] <= 0:
+            raise ValueError("invalid threshold: " + key)
+    bg_ok = np.isfinite(bg) & (bg > 0)
+    plane = table_plane(ray[bg_ok] * bg[bg_ok, None], policy["plane_tol_mm"])
+    if plane is None:
+        return {"status": "reject", "reason": "table_fit"}
+    n, d = plane
+    valid = bg_ok & np.isfinite(z) & (z > 0)
+    clean = np.where(valid, z, 0)
+    height = (ray @ n) * clean + d
+    raw = valid & ((bg - clean) > policy["min_delta_mm"]) & (height > policy["min_height_mm"])
+    mask = cv2.morphologyEx(raw.astype("uint8"), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
+    ids = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= policy["min_area_px"]) + 1
+    if len(ids) != 1:
+        return {"status": "reject", "reason": "empty" if len(ids) == 0 else "multiple_targets"}
+    target = labels == ids[0]
+    if np.any(target[[0, -1], :]) or np.any(target[:, [0, -1]]):
+        return {"status": "reject", "reason": "clipped_target"}
+    distance = cv2.distanceTransform(target.astype("uint8"), cv2.DIST_L2, 5)
+    # Compare local depth only within the selected component. Require a full 5x5 patch.
+    def window_sum(arr):
+        return cv2.boxFilter(arr.astype(float), -1, (5, 5), normalize=False)
+    local = np.where(target, clean, 0)
+    mean = window_sum(local) / 25
+    std = np.sqrt(np.maximum(0, window_sum(local ** 2) / 25 - mean ** 2))
+    allowed = target & (window_sum(target) == 25) & (std <= policy["max_std_mm"])
+    allowed &= distance >= policy["min_clearance_px"]
+    if not allowed.any():
+        return {"status": "reject", "reason": "no_supported_patch"}
+    score = distance / (1 + std / policy["max_std_mm"])
+    v, u = np.unravel_index(np.argmax(np.where(allowed, score, -1)), z.shape)
+    depth = float(np.median(z[v-2:v+3, u-2:u+3]))
+    return {"status": "candidate", "uv_px": [int(u), int(v)],
+            "camera_mm": (ray[v, u] * depth).tolist(),
+            "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
+            "roi_xywh": stats[ids[0], :4].tolist()}
