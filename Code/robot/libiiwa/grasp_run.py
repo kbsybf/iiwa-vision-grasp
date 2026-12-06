@@ -75,8 +75,11 @@ def wait_until(robot, target_m, abc, timeout_s):
     raise RuntimeError(f"{timeout_s:.0f} 秒内未确认到位，流程终止")
 
 
-def execute_plan(robot, steps, execute, tool_index=0):
-    """Return (completed, note). note carries the readbacks worth keeping in the log."""
+def execute_plan(robot, steps, execute, tool_index=0, readback=None):
+    """Return (completed, note). readback is filled in place so a mid-run failure keeps
+    whatever was already measured — that is what makes failure attribution possible."""
+    if readback is None:
+        readback = {}
     if checked_state(robot)["has_active_motion"]:
         raise RuntimeError("机械臂正在运动")
     require_accepted(robot.set_tool(tool_index), "选择工具")
@@ -115,6 +118,7 @@ def execute_plan(robot, steps, execute, tool_index=0):
             print(f"夹爪回读开度 {value}%")
             if step["name"] == "close":
                 held = value
+                readback["opening_after_close"] = value
                 if value > step["gripper_percent"] + SETTLE_TOLERANCE:
                     print(f"  夹爪停在 {value}%，说明指间有物体")
                 else:
@@ -135,25 +139,49 @@ def execute_plan(robot, steps, execute, tool_index=0):
                 print(f"停止请求未确认 {error}")
             raise
         if step["name"] == "descend":
-            notes.append(f"TCP@抓取={np.round(1000 * state['cartesian_position'], 1).tolist()}")
+            arrived = np.round(1000 * np.asarray(state["cartesian_position"], dtype=float), 1).tolist()
+            readback["tcp_grasp_mm"] = arrived
+            notes.append(f"TCP@抓取={arrived}")
         if step["name"] == "lift" and held is not None:
             after = opening_percent()
+            readback["opening_after_lift"] = after
             notes.append(f"抬升后开度={after}%")
             if abs(after - held) > SETTLE_TOLERANCE:
+                readback["slip"] = True
                 print(f"警告：开度由 {held}% 变为 {after}%，可能滑脱")
     print(f"序列完成，夹爪开度 {opening_percent()}%")
     return True, " ".join(notes)
 
 
-def log_attempt(path, xyz, pose, group, duration_s, ok, failure, note):
-    from trials import append_attempt
+def log_attempt(path, grasp_xyz, readback, group, duration_s, ok, failure, note):
+    """Write one row with the readbacks summarize() actually needs.
+
+    Without actual_* and error_mm the trial table cannot produce error_mean_mm at all,
+    so the row has to carry them from the moment of the run — they cannot be recovered
+    afterwards. trial is left blank on purpose and filled by append_attempt.
+    """
+    from trials import append_attempt, pose_error_mm
+    actual = list(readback.get("tcp_grasp_mm") or [])
+    error = pose_error_mm(grasp_xyz, actual)
+    extras = []
+    if readback.get("opening_after_lift") is not None:
+        extras.append(f"抬升后开度={readback['opening_after_lift']}%")
+    if readback.get("slip"):
+        extras.append("抬升中开度变化>5%")
     append_attempt(path, {
-        "trial": "", "time": datetime.now().isoformat(timespec="seconds"),
-        "group": group, "pose": pose,
-        "target_x_mm": xyz[0] if xyz else "", "target_y_mm": xyz[1] if xyz else "",
-        "target_z_mm": xyz[2] if xyz else "",
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "group": group, "pose": readback.get("frame_id", ""),
+        "target_x_mm": grasp_xyz[0] if grasp_xyz else "",
+        "target_y_mm": grasp_xyz[1] if grasp_xyz else "",
+        "target_z_mm": grasp_xyz[2] if grasp_xyz else "",
+        "actual_x_mm": actual[0] if len(actual) == 3 else "",
+        "actual_y_mm": actual[1] if len(actual) == 3 else "",
+        "actual_z_mm": actual[2] if len(actual) == 3 else "",
+        "error_mm": error if error is not None else "",
+        "opening_percent": readback.get("opening_after_close", ""),
         "duration_s": round(duration_s, 1), "result": "成功" if ok else "失败",
-        "failure": "无" if ok else failure, "note": note,
+        "failure": "无" if ok else failure,
+        "note": " ".join(part for part in [note] + extras if part),
     })
 
 
@@ -184,19 +212,20 @@ if __name__ == "__main__":
     print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}", flush=True)
     robot = LibIiwa(ip=args.ip, port=args.port)
     started = monotonic()
+    readback = {"frame_id": payload.get("frame_id", "")}
     try:
         robot._communication.set_timeout(2.5)
-        completed, readback = execute_plan(robot, steps, args.execute, args.tool)
+        completed, readback_note = execute_plan(robot, steps, args.execute, args.tool, readback)
     except Exception as error:
         print(f"执行中止：{error}，失败类别需现场复核后填写")
         if args.log:
-            log_attempt(args.log, grasp.get("xyz_mm"), payload.get("frame_id", ""), args.group,
+            log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                         monotonic() - started, False,
                         "夹持" if "夹爪" in str(error) else "运动", args.note)
         raise
     finally:
         robot.shutdown()
     if completed and args.log:
-        log_attempt(args.log, grasp.get("xyz_mm"), payload.get("frame_id", ""), args.group,
+        log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                     monotonic() - started, True, "无",
-                    " ".join(part for part in (args.note, readback) if part))
+                    " ".join(part for part in (args.note, readback_note) if part))
