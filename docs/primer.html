@@ -1,0 +1,470 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>机械臂视觉抓取 · 基础速查</title>
+<style>
+  @page { size: A4; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: "Microsoft YaHei", "PingFang SC", "Helvetica Neue", sans-serif;
+    color: #1f1f1f; font-size: 8.6pt; line-height: 1.62;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  .page {
+    width: 210mm; height: 297mm; padding: 13mm 16mm 10mm;
+    page-break-after: always; break-after: page;
+    display: flex; flex-direction: column; overflow: hidden;
+    position: relative;
+  }
+  .page:last-child { page-break-after: auto; break-after: auto; }
+
+  .runhead { display: flex; justify-content: space-between; align-items: baseline;
+    border-bottom: 1.6px solid #1f1f1f; padding-bottom: 3mm; margin-bottom: 4mm; }
+  .runhead .l { font-size: 9pt; font-weight: 700; letter-spacing: .5px; }
+  .runhead .l span { color: #bf2f24; }
+  .runhead .r { font-size: 7.2pt; color: #8a8880; letter-spacing: .3px; }
+
+  h1 { font-size: 19pt; font-weight: 700; line-height: 1.24; margin: 0 0 2mm; letter-spacing: -.4px; }
+  h1 em { font-style: normal; color: #bf2f24; }
+  .lede { font-size: 8.8pt; color: #4a4a4a; margin: 0 0 5mm; line-height: 1.7; }
+
+  .sec { display: flex; align-items: center; gap: 4px; margin: 4.6mm 0 2.2mm; }
+  .sec .n { font-size: 7pt; font-weight: 700; color: #fff; background: #bf2f24;
+    padding: .6mm 1.6mm; border-radius: 1.6px; letter-spacing: .3px; }
+  .sec .t { font-size: 10.4pt; font-weight: 700; }
+  .sec .line { flex: 1; height: 1px; background: #cfcdc8; }
+
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  th { font-size: 7.2pt; font-weight: 700; color: #6b6b6b; text-align: left;
+    border-bottom: 1px solid #b8b6b1; padding: 1.2mm 1.6mm; letter-spacing: .2px; }
+  td { font-size: 7.8pt; padding: 1.3mm 1.6mm; border-bottom: .5px solid #e6e4df;
+    vertical-align: top; line-height: 1.5; }
+  tr:last-child td { border-bottom: 1px solid #cfcdc8; }
+  td.c { text-align: center; }
+  .k { font-weight: 700; }
+  .mono { font-family: "Consolas", "Courier New", monospace; font-size: 7.2pt; }
+  .red { color: #bf2f24; font-weight: 700; }
+  .grn { color: #1f6b46; font-weight: 700; }
+  .amb { color: #9a7620; font-weight: 700; }
+
+  .box { background: #f4f3f0; padding: 2.4mm 3mm; margin: 2.4mm 0; }
+  .box p { margin: 0; font-size: 8pt; line-height: 1.62; }
+  .box p + p { margin-top: 1.2mm; }
+  .box .ttl { font-size: 7.2pt; font-weight: 700; color: #bf2f24; letter-spacing: .4px; margin-bottom: 1mm; }
+
+  .warn { border-left: 2.6px solid #bf2f24; background: #fbf3f2; padding: 2mm 3mm; margin: 2.4mm 0; }
+  .warn p { margin: 0; font-size: 7.9pt; line-height: 1.6; }
+
+  .flow { display: flex; align-items: stretch; margin: 2mm 0 1mm; }
+  .flow .cell { flex: 1; border: .8px solid #cfcdc8; border-radius: 2px; padding: 1.6mm 1.2mm;
+    background: #fff; text-align: center; }
+  .flow .cell .i { font-size: 6.4pt; color: #bf2f24; font-weight: 700; }
+  .flow .cell .nm { font-size: 7.4pt; font-weight: 700; line-height: 1.3; margin: .6mm 0; }
+  .flow .cell .er { font-size: 6.6pt; color: #6b6b6b; line-height: 1.3; }
+  .flow .ar { width: 5mm; display: flex; align-items: center; justify-content: center;
+    color: #b8b6b1; font-size: 9pt; }
+
+  .two { display: flex; gap: 5mm; }
+  .two > div { flex: 1; }
+  .h3 { font-size: 8.2pt; font-weight: 700; margin: 2.6mm 0 1.2mm; padding-left: 2mm;
+    border-left: 2.4px solid #1f1f1f; line-height: 1.3; }
+  .h3.r { border-left-color: #bf2f24; }
+  ul { margin: 0; padding-left: 4mm; }
+  li { font-size: 7.9pt; line-height: 1.58; margin-bottom: .8mm; }
+
+  .foot { margin-top: auto; padding-top: 2.4mm; border-top: .5px solid #d8d6d1;
+    display: flex; justify-content: space-between; font-size: 6.6pt; color: #8a8880; }
+
+  code { font-family: "Consolas", monospace; font-size: 7.4pt; background: #f2f1ee;
+    padding: .3mm 1mm; border-radius: 1px; }
+
+  .tag { display: inline-block; font-size: 6.4pt; padding: .3mm 1.2mm; border-radius: 1px;
+    font-weight: 700; letter-spacing: .2px; vertical-align: 1px; }
+  .tag.pass { background: #e7f0ea; color: #1f6b46; }
+  .tag.fail { background: #fbe9e7; color: #bf2f24; }
+  .tag.todo { background: #f7f0dd; color: #8a6a1a; }
+</style>
+</head>
+<body>
+
+<!-- ══════════ 第 1 页 ══════════ -->
+<div class="page">
+  <div class="runhead">
+    <div class="l">机械臂视觉抓取 <span>·</span> 基础速查</div>
+    <div class="r">01 全链路与坐标系 / 共 5 页</div>
+  </div>
+
+  <h1>抓取不是"识别 + 移动"，<br>是<em>一条坐标变换链</em>加一个节拍预算</h1>
+  <p class="lede">记住这一句，后面所有问题都能归位：图像上的一个像素，要经过六段变换才能变成夹爪真正到达的位置。每一段都有自己的误差，误差可加不可消，所以"哪里不准"永远要先问"哪一段不准"。</p>
+
+  <div class="sec"><span class="n">01</span><span class="t">六段链路：误差在哪一段注入</span><span class="line"></span></div>
+  <div class="flow">
+    <div class="cell"><div class="i">①</div><div class="nm">像素</div><div class="er">(u,v)<br>±1–3 px</div></div>
+    <div class="ar">›</div>
+    <div class="cell"><div class="i">②</div><div class="nm">相机系</div><div class="er">内参 K<br>标定一次</div></div>
+    <div class="ar">›</div>
+    <div class="cell"><div class="i">③</div><div class="nm">基坐标系</div><div class="er">手眼外参<br>1–3 mm</div></div>
+    <div class="ar">›</div>
+    <div class="cell"><div class="i">④</div><div class="nm">目标位姿</div><div class="er">yaw 歧义<br>0–90°</div></div>
+    <div class="ar">›</div>
+    <div class="cell"><div class="i">⑤</div><div class="nm">法兰</div><div class="er">逆解 + LIN<br>0.5–2 mm</div></div>
+    <div class="ar">›</div>
+    <div class="cell"><div class="i">⑥</div><div class="nm">夹爪</div><div class="er">TCP 标定<br>0.5–2 mm</div></div>
+  </div>
+
+  <div class="sec"><span class="n">02</span><span class="t">六个坐标系：谁定义、怎么改</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:22%"><col style="width:26%"><col style="width:26%"><col style="width:26%"></colgroup>
+    <tr><th>坐标系</th><th>由什么决定</th><th>谁来改</th><th>典型错误</th></tr>
+    <tr><td class="k">像素 (u,v)</td><td>相机内参 + 检测算法</td><td>重新做内参标定</td><td>用出厂内参，畸变没校正</td></tr>
+    <tr><td class="k">相机系</td><td>光心 + 光轴，右手系</td><td>不可改，由硬件决定</td><td>把图像 y 向和物理 y 向搞反</td></tr>
+    <tr><td class="k">基坐标系</td><td>机器人安装位置与朝向</td><td>Workbench 站点配置（安装方向）</td><td>换了工位但没改 A/B/C 角</td></tr>
+    <tr><td class="k">法兰（第 6 轴）</td><td>机器人运动学，出厂固定</td><td>不需要改</td><td>误以为法兰就是末端</td></tr>
+    <tr><td class="k">TCP</td><td>夹爪指尖相对法兰的偏移</td><td><span class="mono">T_grasp_tcp</span> 或柜上工具号</td><td>只填了长度，旋转方向没标</td></tr>
+    <tr><td class="k">物体</td><td>检测输出的位姿</td><td>算法</td><td>方形件 yaw 取错等价解</td></tr>
+  </table>
+
+  <div class="sec"><span class="n">03</span><span class="t">齐次变换：左乘与右乘，90% 的 bug 在这</span><span class="line"></span></div>
+  <div class="two">
+    <div>
+      <div class="h3">一个 4×4 矩阵装下"转 + 移"</div>
+      <p style="margin:0;font-size:7.9pt;line-height:1.6">左上 3×3 是旋转 R，右上 3×1 是平移 t，最后一行恒为 <span class="mono">[0 0 0 1]</span>。所以"求一个变换"就是把 R 和 t 凑出来，不存在别的花样。</p>
+      <div class="box" style="margin-top:2mm">
+        <p class="mono" style="font-size:7.4pt">T_A_B　读作 "from B to A"</p>
+        <p style="font-size:7.4pt;color:#4a4a4a">含义：把 B 系里的点，变到 A 系。<br><span class="mono">p_A = T_A_B @ p_B</span></p>
+      </div>
+    </div>
+    <div>
+      <div class="h3 r">乘法方向决定"绕谁动"</div>
+      <ul>
+        <li><span class="k red">左乘</span>（<span class="mono">T_new = D @ T_old</span>）：在<b>父坐标系</b>里动，绕固定轴转。工程上算"绕基座转 90°"用它。</li>
+        <li><span class="k grn">右乘</span>（<span class="mono">T_new = T_old @ D</span>）：在<b>自身坐标系</b>里动，绕动轴转。算"沿夹爪指向再伸 10mm"用它。</li>
+        <li>两种写法差一个位置，结果差一个坐标系的距离。改完姿态不对，先查这里，别查标定。</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">04</span><span class="t">眼在手外 vs 眼在手上：选错就要重标</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:16%"><col style="width:30%"><col style="width:30%"><col style="width:24%"></colgroup>
+    <tr><th></th><th>Eye-to-Hand（你的方案）</th><th>Eye-in-Hand</th><th>判据</th></tr>
+    <tr><td class="k">相机装哪</td><td>固定在支架/龙门上，不动</td><td>装在腕部，跟着动</td><td>—</td></tr>
+    <tr><td class="k">外参含义</td><td>相机 → 基座，<span class="k">全局一个</span></td><td>相机 → 法兰，每换姿态都变</td><td>—</td></tr>
+    <tr><td class="k">优点</td><td>视野大、不受臂遮挡、标一次用到底</td><td>可近距离看、能绕到背面</td><td>—</td></tr>
+    <tr><td class="k">致命点</td><td>支架被碰一下，全部重标</td><td>标定误差随臂展放大</td><td>—</td></tr>
+    <tr><td class="k">你的现状</td><td colspan="2">图漾 FM811-E2 手外固定；<span class="mono">T_world_camera</span> 为 <span class="mono">null</span> 时刻意阻断输出</td><td><span class="tag todo">待标定</span></td></tr>
+  </table>
+
+  <div class="warn">
+    <p><span class="k">一句话判断当前偏差属于哪一段：</span>同一个点抓 10 次，误差<b>随机分散</b> → 感知/检测；误差<b>每次都朝同一方向偏同样多</b> → TCP 或外参（标定问题）；误差<b>随位置变化、离基座越远越大</b> → 运动学或关节间隙。这三句能省掉大半排查时间。</p>
+  </div>
+
+  <div class="foot"><span>iiwa-vision-grasp · docs/primer.html</span><span>1 / 5</span></div>
+</div>
+
+<!-- ══════════ 第 2 页 ══════════ -->
+<div class="page">
+  <div class="runhead">
+    <div class="l">机械臂视觉抓取 <span>·</span> 基础速查</div>
+    <div class="r">02 两个标定 / 共 5 页</div>
+  </div>
+
+  <h1>标定只有两个：<em>TCP</em> 和 <em>手眼外参</em></h1>
+  <p class="lede" style="margin-bottom:2.6mm">两个都是"求一个 4×4"，但一个只有 1 个未知量，一个有 12 个。所以顺序不能反——先用简单的那个把误差归因清楚，再去啃复杂的。</p>
+
+  <div class="box" style="margin:0 0 1mm">
+    <p class="ttl">动手之前：内参，它决定"像素"能不能变成"方向"</p>
+    <p><b>是什么：</b>fx、fy（焦距）+ cx、cy（主点）+ 畸变 k1 k2 p1 p2 k3。张正友法：棋盘或圆点板从 15–20 个不同角度各拍一张，凑齐一次解出。<b>合格线</b>：重投影误差 &lt;0.3 px 为好、0.3–1 px 可用、&gt;1 px 必须重做。</p>
+    <p><b>两种致命错法：</b>换了分辨率还用旧内参；程序里 resize 了图像却没同比缩放内参——表现都是"越靠边越偏"。<b>与外参错的区分：</b>内参错 → 偏差随像素位置变化；外参错 → 整体平移，场内各处一样大。</p>
+  </div>
+
+  <div class="sec"><span class="n">05</span><span class="t">TCP 标定：夹爪指尖到底在哪</span><span class="line"></span></div>
+  <div class="two">
+    <div style="flex:0 0 52%">
+      <div class="h3">做法（三点/四点法）</div>
+      <ul>
+        <li>桌上固定一个尖点（针尖、螺钉头）。</li>
+        <li>用<b>四种差别尽量大的姿态</b>，让夹爪指尖碰同一个点。</li>
+        <li>记下四个姿态的法兰位姿，解出"在法兰系里始终不动的那一点"——那就是 TCP。</li>
+        <li>原理：点在法兰系里是常量，四个姿态给它四个方程，交点即解。</li>
+      </ul>
+      <div class="box">
+        <p class="ttl">为什么必须先做</p>
+        <p>TCP 只差 1 个长度量，手眼有 12 个自由度。混着调，误差无法归因——你会把 TCP 的 50mm 偏差记到外参头上，然后反复重标外参，永远收不敛。</p>
+      </div>
+    </div>
+    <div style="flex:1">
+      <div class="h3 r">验收与常见错</div>
+      <table>
+        <colgroup><col style="width:38%"><col style="width:62%"></colgroup>
+        <tr><th>项</th><th>要求</th></tr>
+        <tr><td>独立点验证</td><td>用木块顶点当独立点，误差 <span class="k">&lt;20 mm</span></td></tr>
+        <tr><td>姿态差</td><td>四次之间至少两个轴转 30° 以上</td></tr>
+        <tr><td>只填长度</td><td class="red">错。旋转方向也要标，否则绕 Z 转 180° 后偏 2 倍</td></tr>
+        <tr><td>用尺子量</td><td class="red">错。手量误差 5–10mm，已吃掉一半预算</td></tr>
+      </table>
+      <p style="margin:2mm 0 0;font-size:7.4pt;color:#6b6b6b">你仓库里的做法：<span class="mono">T_grasp_tcp</span> 在 Python 侧乘进位姿，功能等价于柜上工具号，但省掉一次同步。</p>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">06</span><span class="t">手眼标定：AX = XB 到底在说什么</span><span class="line"></span></div>
+  <p style="margin:0 0 2mm;font-size:8pt;line-height:1.65">把标定板放桌上，机器人带着（或对着）它动 N 次，每次拍一张。取任意两次 i、j：<b>机器人自己走的那段位移 A</b>，和<b>相机看到的标定板位移 B</b>，必须是同一个物理事实在两个坐标系里的两种描述。它们由一个未知的 X（就是外参）联系起来：<span class="mono k">A · X = X · B</span>。解出 X，标定完成。</p>
+  <div class="two">
+    <div>
+      <div class="h3">采样要求（不满足就白做）</div>
+      <ul>
+        <li><b class="k">≥3 个不平行的转轴</b>。只绕一个轴转，另外两个方向的旋转解不出来——这是手眼标定失败的第一原因。</li>
+        <li>每个轴 <b>20–30°</b>，太小则噪声淹没信号，太大则视野丢失。</li>
+        <li><b>20–30 组</b>，覆盖整个工作空间（不要全挤在一个角落）。</li>
+        <li>标定板始终完整可见、不反光、不模糊。</li>
+        <li>粗差剔除后重解：单组残差 &gt; 3σ 的直接丢掉。</li>
+      </ul>
+    </div>
+    <div>
+      <div class="h3 r">验收口径（你的指标）</div>
+      <table>
+        <colgroup><col style="width:44%"><col style="width:56%"></colgroup>
+        <tr><th>指标</th><th>阈值</th></tr>
+        <tr><td>独立点误差 均值</td><td class="k">&lt; 20 mm</td></tr>
+        <tr><td>独立点误差 最大</td><td class="k">&lt; 25 mm</td></tr>
+        <tr><td>固定点重复 10 次</td><td class="k">10 / 10 命中</td></tr>
+        <tr><td>随机摆放 30 次</td><td class="k">≥ 27 次成功</td></tr>
+      </table>
+      <p style="margin:1.6mm 0 0;font-size:7.4pt;color:#6b6b6b">"独立点"= 没参与标定的点。用标定点自评必然好看，那是自欺。</p>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">07</span><span class="t">五种典型失败：现象 → 病因</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:26%"><col style="width:40%"><col style="width:34%"></colgroup>
+    <tr><th>现象</th><th>病因</th><th>怎么办</th></tr>
+    <tr><td>残差普遍偏大，且无规律</td><td>采样全在一个平面/一个转轴附近，方程欠定</td><td>补 3 个以上不平行的姿态重采</td></tr>
+    <tr><td>标定残差很好，实测偏差大</td><td>用标定点自评；或板子动了</td><td>用<b>独立点</b>验证，板子重新固定</td></tr>
+    <tr><td>偏差随距离线性增大</td><td>尺度/内参错（用了别的分辨率的内参）</td><td>重做内参，确认分辨率与标定一致</td></tr>
+    <tr><td>绕 Z 转 180° 后偏差反向</td><td>TCP 的旋转部分没标，只有长度</td><td>补标 TCP 方向，或改用法兰系直算</td></tr>
+    <tr><td>只有某个角落特别差</td><td>畸变未校正 / 该区域过曝</td><td>开畸变校正，调曝光，缩小工作区</td></tr>
+  </table>
+
+  <div class="warn">
+    <p><span class="k">不可反的顺序：</span>内参 → TCP → 手眼外参 → 独立点验证。任何一步跳过，后面所有数字都不可信。若某天支架被碰过，只需重做第 3 步（外参），TCP 不用重标——这也是为什么两者必须分开。</p>
+  </div>
+
+  <div class="foot"><span>iiwa-vision-grasp · docs/primer.html</span><span>2 / 5</span></div>
+</div>
+
+<!-- ══════════ 第 3 页 ══════════ -->
+<div class="page">
+  <div class="runhead">
+    <div class="l">机械臂视觉抓取 <span>·</span> 基础速查</div>
+    <div class="r">03 运动与通信 / 共 5 页</div>
+  </div>
+
+  <h1>让机器人动起来：<em>指令</em>、<em>通道</em>、<em>实时性</em></h1>
+  <p class="lede">这一层最容易出"看起来通了但节拍不对"的问题。三件事要分清：走什么路径（PTP/LIN）、怎么等它（同步/异步）、命令从哪来（TCP + 谁连谁）。</p>
+
+  <div class="sec"><span class="n">08</span><span class="t">三种运动：路径可控性 vs 速度</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:13%"><col style="width:30%"><col style="width:29%"><col style="width:28%"></colgroup>
+    <tr><th>类型</th><th>怎么走</th><th>优点 / 代价</th><th>什么时候用</th></tr>
+    <tr><td class="k">PTP</td><td>关节空间插补，每个关节各自走</td><td>最快；<span class="red">路径不可控</span>，可能扫到周边</td><td>空行程、回原点（无障碍时）</td></tr>
+    <tr><td class="k">LIN</td><td>末端走笛卡尔直线</td><td>路径可预测；速度受关节限速拖累</td><td>接近、下降、插入、退出</td></tr>
+    <tr><td class="k">CIRC</td><td>过三点的圆弧</td><td>路径平滑；规划麻烦</td><td>绕开障碍、弧面贴合</td></tr>
+  </table>
+
+  <div class="two" style="margin-top:2.4mm">
+    <div>
+      <div class="h3">同步 vs 异步：等不等它走完</div>
+      <ul>
+        <li><b>同步</b>：调用阻塞到运动结束。简单，但你在这段时间什么都做不了。</li>
+        <li><b>异步</b>：立刻返回，自己轮询到位状态（<span class="mono">near_pose</span>：位置阈值 + 角度阈值）。可以在运动时取下一张图。</li>
+        <li><b>到位判据别设太严</b>：阈值 0.5mm 会让每次都等到天荒地老；抓放用 1–2mm / 1–2° 足够。</li>
+      </ul>
+    </div>
+    <div>
+      <div class="h3 r">分段下发 = 节拍杀手</div>
+      <p style="margin:0;font-size:7.9pt;line-height:1.6">每下发一段"到点即停"的 LIN，末端速度都会<b>归零再重新加速</b>。四段串起来，加减速时间就吃掉了预算的一大块，而且看起来"每段都不慢，合起来就是慢"。</p>
+      <p style="margin:1.4mm 0 0;font-size:7.9pt;line-height:1.6">要让目标点"边走边改"，才需要 SmartServo；点到点抓放用标准接口 + 异步更可预测。</p>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">09</span><span class="t">通信：谁连谁，为什么反过来连</span><span class="line"></span></div>
+  <div class="two">
+    <div style="flex:0 0 48%">
+      <table>
+        <colgroup><col style="width:34%"><col style="width:66%"></colgroup>
+        <tr><th>项</th><th>你的实际情况</th></tr>
+        <tr><td>TCP 建链方向</td><td><b class="k">柜子 → PC</b>（PC 在 12225 监听）</td></tr>
+        <tr><td>数据方向</td><td>PC 发命令，柜子回状态帧</td></tr>
+        <tr><td>模式</td><td>只有 on-demand 可用（周期模式未实现）</td></tr>
+        <tr><td>连接数</td><td>单连接，一个进程只能带一台柜子</td></tr>
+        <tr><td>断线</td><td class="red">不重连，柜侧应用直接退出</td></tr>
+        <tr><td>帧格式</td><td>定长；单/双精度两侧必须一致</td></tr>
+      </table>
+    </div>
+    <div style="flex:1">
+      <div class="h3">三条由此推出的硬规矩</div>
+      <ul>
+        <li><b>启动顺序固定</b>：先起 PC（阻塞在 <span class="mono">accept</span>），再上 smartPAD 启应用。反了会秒失败（<span class="mono">ECONNREFUSED</span>）。</li>
+        <li><b>一个进程跑完所有试次</b>。每次 <span class="mono">close()</span> 都等于要人手去 smartPAD 重启应用。30 次测试必须一次连接跑完。</li>
+        <li><b>频率 = 1/RTT</b>。请求-应答是阻塞的，你的控制周期就是往返时延的倒数，别按 100Hz 设计逻辑。</li>
+      </ul>
+      <div class="box">
+        <p class="ttl">为什么要反过来连</p>
+        <p>电脑的 IP 会变（换机、DHCP、插拔网线），柜子的不会。把监听端放 PC，改一个 <span class="mono">controller_ip</span> 就能适配，不用重装 Sunrise 项目；而且车间防火墙通常只放行"设备连上位机"，不放行"上位机扫设备端口"。</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">10</span><span class="t">实时性：SmartServo 与 FRI 不是一回事</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:14%"><col style="width:29%"><col style="width:29%"><col style="width:28%"></colgroup>
+    <tr><th></th><th>SmartServo</th><th>FRI 2.0</th><th>你的抓放</th></tr>
+    <tr><td class="k">实时性</td><td>软实时，2–20 ms 可配</td><td>硬实时，1 / 2 / 4 ms</td><td>不需要</td></tr>
+    <tr><td class="k">接入</td><td>柜内 Java API</td><td>UDP + C++ 客户端 SDK</td><td>标准接口即可</td></tr>
+    <tr><td class="k">能下发</td><td>位置、位姿、阻抗参数</td><td>位置、力矩、笛卡尔 wrench</td><td>只要位姿</td></tr>
+    <tr><td class="k">用途</td><td>视觉引导、遥操作、轨迹流</td><td>力控、阻抗、高频闭环</td><td>点到点</td></tr>
+    <tr><td class="k">门槛</td><td>Sunrise.Servoing 授权</td><td>FRI 授权 + 独立网口</td><td>无</td></tr>
+  </table>
+  <p style="margin:1.8mm 0 0;font-size:7.6pt;color:#4a4a4a">一句话：<b>要"跟得顺"用 SmartServo，要"算得准、抖得小"用 FRI。</b>两者都靠柜内运行时，PC 只是目标点发生器——所以 PC 侧的抖动不会打坏伺服环，只会让轨迹变"钝"。</p>
+
+  <div class="foot"><span>iiwa-vision-grasp · docs/primer.html</span><span>3 / 5</span></div>
+</div>
+
+<!-- ══════════ 第 4 页 ══════════ -->
+<div class="page">
+  <div class="runhead">
+    <div class="l">机械臂视觉抓取 <span>·</span> 基础速查</div>
+    <div class="r">04 验收与上手 / 共 5 页</div>
+  </div>
+
+  <h1>验收口径比算法重要：<em>先把尺子定好</em></h1>
+  <p class="lede">"成功率 90%"这句话在样本只有 30 次时是不成立的断言。先理解指标的含义与分辨率，否则你会为一个测不出来的差异反复改代码。</p>
+
+  <div class="two">
+    <div>
+      <div class="sec" style="margin-top:0"><span class="n">11</span><span class="t">指标怎么定义</span><span class="line"></span></div>
+      <table>
+        <colgroup><col style="width:36%"><col style="width:64%"></colgroup>
+        <tr><th>指标</th><th>含义与陷阱</th></tr>
+        <tr><td class="k">准确度<br>(accuracy)</td><td>末端到达点与目标点的偏差。<b>独立点</b>才算数，标定点自评必然好看</td></tr>
+        <tr><td class="k">重复度<br>(repeatability)</td><td>同一目标打 10 次的一致性。厂商标称值是它，<b class="red">不是准确度</b></td></tr>
+        <tr><td class="k">均值 / 最大</td><td>均值看系统性偏差，最大值看最坏情况。只报均值等于藏了一半真相</td></tr>
+        <tr><td class="k">成功率</td><td>必须写清"什么算成功"：夹住算？放到位算？放歪但没掉算？</td></tr>
+      </table>
+    </div>
+    <div>
+      <div class="sec" style="margin-top:0"><span class="n">12</span><span class="t">30 次里 27 次，说明什么</span><span class="line"></span></div>
+      <div class="box" style="margin-top:1mm">
+        <p><b>27/30 = 90%</b>，但 95% 置信区间约为 <span class="k red">74% – 97%</span>。</p>
+        <p>也就是说：真实能力可能是 74%，也可能是 97%。<br>样本 30 次时，指标的<b>分辨率只有 ±11%</b>。</p>
+        <p>更狠的一条：<b>30 次全成功（30/30）也只能证明 ≥89%</b>。想证明"稳定 90% 以上"，需要的样本量在 100 次量级。</p>
+      </div>
+      <p style="margin:1.6mm 0 0;font-size:7.4pt;color:#6b6b6b">实用解读：30 次是<b>冒烟测试</b>，不是结论。日报里写"27/30，CI 74–97%"，比写"成功率 90%"诚实得多。</p>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">13</span><span class="t">六类失败：先分类，再改代码</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:14%"><col style="width:44%"><col style="width:42%"></colgroup>
+    <tr><th>类别</th><th>典型症状</th><th>先查什么</th></tr>
+    <tr><td class="k">感知</td><td>目标没检出、位姿跳变、抓空</td><td>曝光/遮挡/分割阈值；置信度过滤</td></tr>
+    <tr><td class="k">标定定位</td><td>偏固定方向、偏固定量</td><td>独立点复测；TCP 与外参是否过期</td></tr>
+    <tr><td class="k">运动</td><td>没到位、超时、奇异点附近卡住</td><td>到位阈值、速度、关节限位</td></tr>
+    <tr><td class="k">夹持</td><td>夹住但滑、夹偏、夹爪没闭合</td><td>开口量、闭合电流/位置反馈</td></tr>
+    <tr><td class="k">掉落放置</td><td>抬升中掉落、放置后倒</td><td>夹持力、加速度、放置高度与释放时机</td></tr>
+    <tr><td class="k">通信</td><td>命令超时、状态乱数、连接断开</td><td>网段/防火墙、单双精度、进程是否常驻</td></tr>
+  </table>
+
+  <div class="two" style="margin-top:2.4mm">
+    <div>
+      <div class="sec" style="margin-top:0"><span class="n">14</span><span class="t">节拍预算（默认参数）</span><span class="line"></span></div>
+      <table>
+        <colgroup><col style="width:40%"><col style="width:26%"><col style="width:34%"></colgroup>
+        <tr><th>段</th><th class="c">默认</th><th class="c">可调后</th></tr>
+        <tr><td>空行程 → 预抓</td><td class="c">1.0 s</td><td class="c">1.0 s</td></tr>
+        <tr><td>下降 100mm @5mm/s</td><td class="c red">20.0 s</td><td class="c">60mm @15 → 4.0</td></tr>
+        <tr><td>夹爪闭合</td><td class="c">1.5 s</td><td class="c">1.5 s</td></tr>
+        <tr><td>抬升 60mm @5mm/s</td><td class="c red">12.0 s</td><td class="c">80mm @20 → 4.0</td></tr>
+        <tr><td>转移 + 放置</td><td class="c">~12.0 s</td><td class="c">~5.5 s</td></tr>
+        <tr><td class="k">合计</td><td class="c k red">≈47 s</td><td class="c k grn">≈16 s</td></tr>
+      </table>
+      <p style="margin:1.4mm 0 0;font-size:7.2pt;color:#6b6b6b">指标 30 s。默认参数超 57%；改速度后留 14 s 给取图与解算。</p>
+    </div>
+    <div>
+      <div class="sec" style="margin-top:0"><span class="n">15</span><span class="t">上手路径</span><span class="line"></span></div>
+      <table>
+        <colgroup><col style="width:22%"><col style="width:78%"></colgroup>
+        <tr><th>阶段</th><th>只做这些</th></tr>
+        <tr><td class="k">Day 1</td><td>跑通链路：<span class="mono">pipeline.py --demo</span> 停在 <span class="mono">no_extrinsics</span>；PC 监听 + smartPAD 启动，看到 <span class="mono">Connection from</span>。两步都过 = 闭环成立</td></tr>
+        <tr><td class="k">Day 2–3</td><td>标 TCP，用独立点验证到 &lt;20mm。不要碰外参</td></tr>
+        <tr><td class="k">Day 4–6</td><td>标手眼（20–30 组、3 个转轴），独立点复测</td></tr>
+        <tr><td class="k">Day 7–8</td><td>采空桌基准 → 填 <span class="mono">place_mm</span> → 空跑步骤表 → 实抓首通</td></tr>
+        <tr><td class="k">Day 9+</td><td>30 次试次、补台账、算节拍、按六类归因</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="sec"><span class="n">16</span><span class="t">七个最容易搞错的概念</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:34%"><col style="width:66%"></colgroup>
+    <tr><td class="k">重复定位 ≠ 绝对定位</td><td>标称 ±0.1mm 是"回同一个点很准"，不是"去任意点很准"。绝对精度靠标定。</td></tr>
+    <tr><td class="k">标称精度 ≠ 现场精度</td><td>现场通常低 1–3 倍。报价单上的数字不是验收依据。</td></tr>
+    <tr><td class="k">四元数 q 与 −q 是同一姿态</td><td>比较姿态时要先统一符号，否则会算出 180° 的假误差。</td></tr>
+    <tr><td class="k">欧拉角顺序不同结果不同</td><td>ZYX 与 XYZ 差一次旋转，写代码时必须和标定工具一致。</td></tr>
+    <tr><td class="k">方形件 yaw 有 90° 等价解</td><td>顶抓时绕竖直轴任意角都夹得住，取"相对当前末端转得最少"的那个。</td></tr>
+    <tr><td class="k">夹住 ≠ 任务成功</td><td>抬升掉落、放置倾倒都是失败，必须记在试次表里。</td></tr>
+    <tr><td class="k">仿真通过 ≠ 现场通过</td><td>反光、透明、纯黑是物理死线，不是算法问题。先测材质再选方案。</td></tr>
+  </table>
+
+  <div class="foot"><span>iiwa-vision-grasp · docs/primer.html</span><span>4 / 5</span></div>
+</div>
+
+<!-- ══════════ 第 5 页 ══════════ -->
+<div class="page">
+  <div class="runhead">
+    <div class="l">机械臂视觉抓取 <span>·</span> 基础速查</div>
+    <div class="r">05 KUKA 体系名词表 / 共 5 页</div>
+  </div>
+
+  <h1>KUKA 的名词不多，<br>但每个都<em>卡在一个具体位置</em>上</h1>
+  <p class="lede">这些词容易混，是因为它们分属三层：PC 上的工具、柜内的运行时、连接两者的两个网口。先判断"这个词属于哪一层"，就不会再问"Workbench 能不能让机器人动"这种问题。</p>
+
+  <div class="sec"><span class="n">17</span><span class="t">16 个名词：是什么、在哪、你要不要碰</span><span class="line"></span></div>
+  <table>
+    <colgroup><col style="width:21%"><col style="width:35%"><col style="width:24%"><col style="width:20%"></colgroup>
+    <tr><th>名词</th><th>是什么</th><th>在哪 / 怎么连</th><th>你要不要碰</th></tr>
+    <tr><td class="k">Sunrise.OS</td><td>柜子的实时操作系统与应用运行时，你这台是 1.16.1.9</td><td>柜内</td><td>只随固件升级</td></tr>
+    <tr><td class="k">StationSetup.cat</td><td>站点档案：机型、安装方向、软件选项、过程数据</td><td>Workbench 工程里</td><td>装机时看，别乱改</td></tr>
+    <tr><td class="k">RoboticsAPI</td><td>柜内 Java 控制接口（运动、I/O、坐标变换）</td><td>柜内 JVM</td><td>Java 调它，你不写</td></tr>
+    <tr><td class="k">RoboticsAPI.data.xml</td><td>过程数据定义：<span class="mono">controller_ip</span>、端口、单双精度</td><td>Workbench 工程内</td><td>改 IP 就改这里</td></tr>
+    <tr><td class="k">Workbench</td><td>Eclipse IDE + 站点配置 + 软件安装器，三合一</td><td>PC，经 KLI 连柜</td><td>只在改 Java 时装一次</td></tr>
+    <tr><td class="k">WorkVisual</td><td>只管现场总线（ProfiNet / EtherCAT）的配置与诊断</td><td>PC</td><td>基本不用</td></tr>
+    <tr><td class="k">smartPAD / smartHMI</td><td>手持示教器，及其界面进程</td><td>挂在柜上</td><td>天天用：启停、看日志</td></tr>
+    <tr><td class="k">KLI</td><td>主网口，跑 Workbench 同步与 libiiwa 的 12225</td><td>172.31.1.x，柜默认 .147</td><td>你的 PC 就在这张网</td></tr>
+    <tr><td class="k">KONI</td><td>FRI 专用独立网口</td><td>192.170.10.x</td><td>不走这条</td></tr>
+    <tr><td class="k">LibIiwa（Java）</td><td>柜侧 TCP 适配层，把命令翻成 RoboticsAPI 调用</td><td>柜内，smartPAD 启动</td><td>已装好，别动</td></tr>
+    <tr><td class="k">libiiwa（Python）</td><td>PC 侧客户端，在 12225 监听等柜子回连</td><td>你的电脑</td><td>天天改</td></tr>
+    <tr><td class="k">SmartServo</td><td>柜内软实时轨迹流运行时，2–20 ms 可配</td><td>柜内</td><td>抓放不需要</td></tr>
+    <tr><td class="k">FRI</td><td>1–4 ms 硬实时接口，官方 C++ SDK</td><td>走 KONI</td><td>做力控才要</td></tr>
+    <tr><td class="k">Sunrise.Servoing</td><td>授权选项，是 SmartServo 能用的前提</td><td>柜子授权</td><td>用到才买</td></tr>
+    <tr><td class="k">ExecutionType<br>ControlInterface</td><td>两组枚举：同步/异步；STANDARD/SERVO</td><td>API 参数</td><td>每次下发都要设</td></tr>
+    <tr><td class="k">KRCDiag</td><td>诊断包，导出后交给 KUKA 分析</td><td>从柜子导出</td><td>出故障时才用</td></tr>
+  </table>
+
+  <div class="sec"><span class="n">18</span><span class="t">唯一必须背下来的一条：两个网段不能混</span><span class="line"></span></div>
+  <div class="warn" style="margin-top:0">
+    <p><b>172.31.1.x = KLI</b>：Workbench 同步、libiiwa 的 12225、<span class="mono">controller_ip</span> 全在这张网，柜子默认 <span class="mono">172.31.1.147</span>。<b>192.170.10.x = KONI</b>：只给 FRI，与上面那张网物理隔离。<br>把 <span class="mono">controller_ip</span> 填成 KONI 网段、或填成 WiFi 的 <span class="mono">192.168.x</span>，症状是<b>柜子日志一直 <span class="mono">Connecting to ...</span> 但永远连不上</b>——不是防火墙，是地址根本不在同一张网。</p>
+  </div>
+
+  <div class="box" style="margin-top:2.4mm">
+    <p class="ttl">一句话把五个词串起来（装机到抓取的全过程）</p>
+    <p><b>Workbench 装机</b>（勾选项、写 data.xml、装 Java 应用）→ <b>smartPAD 启动</b>应用 → <b>LibIiwa 翻译</b>（TCP 命令 → RoboticsAPI 调用）→ <b>SmartServo 平滑</b>（仅伺服模式）→ <b>KLI 走线</b>（全部走 172.31.1.x）。KONI 与 FRI 是另一条独立支线，你现在不在这上面。</p>
+  </div>
+
+  <div class="foot"><span>iiwa-vision-grasp · docs/primer.html</span><span>5 / 5</span></div>
+</div>
+
+</body>
+</html>
