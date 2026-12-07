@@ -45,7 +45,26 @@ README 部署第 1 条：从上游 `Toni-SM/libiiwa` 提交 `a17a49114cbbbc1a794
 
 因此 `requirements.txt` 里没有它、`pip index versions libiiwa` 报"无匹配分发"都是正常的。它靠同目录导入生效，不走 pip。
 
-**推论**：不存在"libiiwa wheel 找不到"这个问题；需要的是一个 14 KB 量级的 Python 文件。
+**推论**：不存在"libiiwa wheel 找不到"这个问题；需要的是一个单文件。
+
+**取件元数据（2026-12-07 经 GitHub API 实测，非估计）**：
+
+| 项 | 值 |
+| --- | --- |
+| 路径 | `libiiwa/libiiwa.py` |
+| 大小 | **76,258 字节**（约 74 KB，约 1500 行）。此前本报告写的"14 KB 量级"是错的，按那个数字核对会误判拿错文件 |
+| git blob sha | `36d17a02a26860c29f4e2d3ce2503d58c8171b0b` |
+| 版本 | `__version__ = '0.1.1-beta'`、`API_VERSION = "0.3.1-beta"` |
+| 依赖 | `socket` `struct` `threading` `collections` `time` `enum` `numpy` `scipy.spatial.transform` |
+| 静态检查 | 无 `eval` / `exec` / `subprocess` / `requests` / `urllib` |
+| 许可证 | MIT，`Copyright (c) 2022 Toni-SM`（仓库根 `LICENSE`，1064 字节） |
+
+直链：
+`https://raw.githubusercontent.com/Toni-SM/libiiwa/a17a49114cbbbc1a794d66eaccd6e41586c75441/libiiwa/libiiwa.py`
+
+**校验两步**：`git hash-object libiiwa.py` 应得 `36d17a02a26860c29f4e2d3ce2503d58c8171b0b`（这是 git blob sha，不是 sha256，别用 `sha256sum` 对）；`python -c "import libiiwa; print(libiiwa.API_VERSION)"` 应得 `0.3.1-beta`。
+
+**取件后最容易漏的一步**：`API_VERSION` 必须与柜内 `LibIiwa.java` 的版本一致。上游仓库同时带 `java/` 目录（柜内应用的源码），核对版本用得上。版本不匹配的典型症状是柜子回的数据长度对不上、解析出垃圾位姿——这种故障查起来极其费时，不如取件时对一次。
 
 ### 2. 网段是 `192.168.1.x`，不是 `172.31.1.x`
 
