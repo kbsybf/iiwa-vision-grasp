@@ -4,8 +4,8 @@ import argparse
 import socket
 from time import monotonic, sleep
 
+from netcfg import GRIPPER_ADDRESS
 
-GRIPPER_ADDRESS = ("192.168.1.29", 8888)
 QUERY_INITIALIZED = bytes.fromhex("FF FE FD FC 01 08 02 00 00 00 00 00 00 FB")
 INITIALIZED = bytes.fromhex("FF FE FD FC 01 08 02 00 00 01 00 00 00 FB")
 READ_OPENING = bytes.fromhex("FF FE FD FC 01 06 02 00 00 00 00 00 00 FB")

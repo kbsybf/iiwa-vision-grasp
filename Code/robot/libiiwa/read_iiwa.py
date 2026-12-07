@@ -2,12 +2,13 @@
 import argparse
 
 from libiiwa import LibIiwa
+from netcfg import PC_IP, PC_PORT
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ip", default="192.168.1.182", help="Local wired IPv4")
-    parser.add_argument("--port", type=int, default=12225)
+    parser.add_argument("--ip", default=PC_IP, help="Local wired IPv4")
+    parser.add_argument("--port", type=int, default=PC_PORT)
     args = parser.parse_args()
     print(f"Waiting for Sunrise LibIiwa at {args.ip}:{args.port} ...", flush=True)
     robot = LibIiwa(ip=args.ip, port=args.port, double_precision=False)

@@ -9,10 +9,8 @@ from scipy.spatial.transform import Rotation
 
 from gripper import CLOSE, OPEN, opening_percent, set_and_verify_opening
 from libiiwa import ControlInterface, ControlMode, Error, ExecutionType, LibIiwa, MotionType
+from netcfg import PC_IP, PC_PORT
 
-
-PC_IP = "192.168.1.182"
-PC_PORT = 12225
 MOVE_M = 0.050
 SPEED_M_S = 0.005
 POSITION_TOLERANCE_M = 0.001
