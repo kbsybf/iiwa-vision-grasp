@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from trials import append_attempt, read_attempts, summarize
+from trials import append_attempt, next_trial_number, pose_error_mm, read_attempts, summarize
 
 
 def row(group="固定", result="成功", failure="无", error=3.0, **extra):
@@ -62,6 +62,25 @@ class AttemptLogTests(unittest.TestCase):
             append_attempt(self.path, row(group="其他"))
         with self.assertRaises(ValueError):
             append_attempt(self.path, row(error="abc"))
+
+    def test_trial_number_fills_itself(self):
+        for _ in range(3):
+            blank = {key: value for key, value in row().items() if key != "trial"}
+            append_attempt(self.path, blank)
+        self.assertEqual([record["trial"] for record in read_attempts(self.path)], ["1", "2", "3"])
+        self.assertEqual(next_trial_number(self.path), 4)
+
+    def test_explicit_trial_number_is_kept(self):
+        append_attempt(self.path, row(trial="7"))
+        append_attempt(self.path, {key: value for key, value in row().items() if key != "trial"})
+        self.assertEqual([record["trial"] for record in read_attempts(self.path)], ["7", "8"])
+
+    def test_pose_error_needs_both_sides(self):
+        self.assertEqual(pose_error_mm([0, 0, 0], [3, 4, 0]), 5.0)
+        self.assertEqual(pose_error_mm([1, 2, 3], [1, 2, 3]), 0.0)
+        self.assertIsNone(pose_error_mm(None, [1, 2, 3]))
+        self.assertIsNone(pose_error_mm([1, 2, 3], []))
+        self.assertIsNone(pose_error_mm([1, 2], [1, 2, 3]))
 
 
 if __name__ == "__main__":

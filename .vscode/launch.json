@@ -1,0 +1,79 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "pipeline --demo（离线，合成帧，应停在 no_extrinsics）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/pipeline.py",
+      "args": ["--demo"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "pipeline --record（回放实拍帧）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/pipeline.py",
+      "args": ["--record", "${input:recordMeta}"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "grasp.calibration --demo（手眼解算）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "grasp.calibration",
+      "args": ["--demo"],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "read_iiwa（真机，需先补 libiiwa.py）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/Code/robot/libiiwa/read_iiwa.py",
+      "cwd": "${workspaceFolder}/Code/robot/libiiwa",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    },
+    {
+      "name": "grasp_run（真机，需 RUN 二次确认）",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/Code/robot/libiiwa/grasp_run.py",
+      "args": [
+        "--target", "${input:graspJson}",
+        "--log", "logs/trials.csv",
+        "--group", "${input:trialGroup}"
+      ],
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false
+    }
+  ],
+  "inputs": [
+    {
+      "id": "recordMeta",
+      "type": "promptString",
+      "description": "录制元数据 JSON 路径（其 frames_npz 相对于该文件）",
+      "default": "runs/record/meta.json"
+    },
+    {
+      "id": "graspJson",
+      "type": "promptString",
+      "description": "pipeline.py 输出的 JSON（grasp.status 必须为 ok）",
+      "default": "runs/grasp.json"
+    },
+    {
+      "id": "trialGroup",
+      "type": "pickString",
+      "description": "本轮属于固定点还是随机摆位（验收分开统计）",
+      "options": ["固定", "随机"],
+      "default": "固定"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import math
 import statistics
 from pathlib import Path
 
@@ -19,6 +20,34 @@ NUMERIC = ("target_x_mm", "target_y_mm", "target_z_mm", "actual_x_mm", "actual_y
 TARGETS = {"固定": {"required": 10, "rate": 1.0}, "随机": {"required": 30, "rate": 0.9}}
 
 
+def next_trial_number(path):
+    """Next trial index, so a batch never needs to be numbered by hand."""
+    path = Path(path)
+    if not path.exists() or path.stat().st_size == 0:
+        return 1
+    numbers = []
+    for row in read_attempts(path):
+        try:
+            numbers.append(int(float(row.get("trial") or "")))
+        except (TypeError, ValueError):
+            continue
+    return max(numbers) + 1 if numbers else 1
+
+
+def pose_error_mm(target_mm, actual_mm):
+    """Euclidean distance in mm, or None when either side is missing.
+
+    This is the execution residual: commanded grasp point vs the TCP position read
+    back at the end of the descend step. It is not the acceptance metric — that one
+    comes from independent physical points (grasp/calibration.py), because this
+    value cannot see calibration error at all.
+    """
+    if not target_mm or not actual_mm or len(target_mm) != 3 or len(actual_mm) != 3:
+        return None
+    return round(math.dist([float(value) for value in target_mm],
+                           [float(value) for value in actual_mm]), 2)
+
+
 def append_attempt(path, row):
     path = Path(path)
     record = {field: row.get(field, "") for field in FIELDS}
@@ -32,6 +61,8 @@ def append_attempt(path, row):
         raise ValueError("a failed trial needs a failure class")
     if record["result"] == "成功" and record["failure"] != "无":
         raise ValueError("a successful trial cannot carry a failure class")
+    if record["trial"] in ("", None):
+        record["trial"] = next_trial_number(path)
     for field in NUMERIC:
         if record[field] == "":
             continue

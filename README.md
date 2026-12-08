@@ -129,14 +129,15 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 ├── grasp/
 │   ├── pose.py              位姿合成、欧拉角、矩阵校验
 │   ├── sequence.py          六步动作序列与节拍估算
-│   └── calibration.py       独立点毫米误差与验收判定
+│   ├── calibration.py       独立点毫米误差与验收判定
+│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查
 ├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
 │   ├── read_iiwa.py         读关节角与法兰位姿
 │   ├── gripper.py           以太网夹爪协议
 │   ├── move_z_close_libiiwa.py   World Z ±50 mm 自检
 │   ├── grasp_run.py         按流水线 JSON 执行完整抓取
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
-├── tests/                   5 个文件 33 个用例，全部离线
+├── tests/                   6 个文件 43 个用例，全部离线
 ├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
