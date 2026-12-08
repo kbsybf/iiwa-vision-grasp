@@ -8,6 +8,7 @@ import sys
 
 from libiiwa import LibIiwa
 from netcfg import PC_IP, PC_PORT
+from netpreflight import OK, explain, probe
 from statecheck import describe, problems
 
 
@@ -18,6 +19,15 @@ def main():
     parser.add_argument("--double", action="store_true",
                         help="柜内 LibIiwa 按双精度发状态时才加；默认单精度")
     args = parser.parse_args()
+
+    # 先确认这个地址在本机、端口空闲。不做这一步，bind 失败只会留一句 errno 10049，
+    # 现场会把它误判成"柜子没连上"或"程序卡住"。
+    result = probe(args.ip, args.port)
+    for line in explain(args.ip, args.port, result):
+        print(line, flush=True)
+    if result[0] != OK:
+        sys.exit(3)
+
     print(f"Waiting for Sunrise LibIiwa at {args.ip}:{args.port} ...", flush=True)
     print("注意：accept() 没有超时，这一步会一直等柜内应用回连。", flush=True)
     robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
