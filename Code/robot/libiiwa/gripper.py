@@ -8,6 +8,7 @@ from netcfg import GRIPPER_ADDRESS
 
 QUERY_INITIALIZED = bytes.fromhex("FF FE FD FC 01 08 02 00 00 00 00 00 00 FB")
 INITIALIZED = bytes.fromhex("FF FE FD FC 01 08 02 00 00 01 00 00 00 FB")
+NOT_INITIALIZED = bytes.fromhex("FF FE FD FC 01 08 02 00 00 00 00 00 00 FB")
 READ_OPENING = bytes.fromhex("FF FE FD FC 01 06 02 00 00 00 00 00 00 FB")
 CLOSE = bytes.fromhex("FF FE FD FC 01 06 02 01 00 00 00 00 00 FB")
 OPEN = bytes.fromhex("FF FE FD FC 01 06 02 01 00 64 00 00 00 FB")
@@ -31,8 +32,11 @@ def read_frame(connection, deadline):
 def gripper_request(command, before_write=None):
     with socket.create_connection(GRIPPER_ADDRESS, timeout=1.5) as connection:
         connection.sendall(QUERY_INITIALIZED)
-        if read_frame(connection, monotonic() + 1.5) != INITIALIZED:
-            raise RuntimeError("夹爪未报告已初始化")
+        initialization = read_frame(connection, monotonic() + 1.5)
+        if initialization not in (INITIALIZED, NOT_INITIALIZED):
+            raise RuntimeError(f"夹爪初始化应答异常 {initialization.hex(' ')}")
+        if initialization == NOT_INITIALIZED:
+            print("警告：夹爪初始化标志位为 0，按现场授权继续；动作结果以开度回读为准")
 
         if before_write is not None:
             before_write()
