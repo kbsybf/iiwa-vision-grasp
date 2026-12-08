@@ -22,5 +22,8 @@ GRIPPER_ADDRESS = (GRIPPER_HOST, GRIPPER_PORT)
 PREFIX_LENGTH = 24
 SUBNET = "192.168.1.0/24"
 
-# 包内没有给出；现场在 smartPAD 的 Network 页面读，填进来之后 setup_pc_env.ps1 才能 ping 它。
-CABINET_HOST = None
+# 2026-12-08 从 smartPAD「站点 / 信息」页读出：站点服务器 IP = 192.168.1.100。
+# 与 PC_IP、夹爪同处 192.168.1.0/24，说明现场把 KUKA 出厂默认的 172.31.1.147 改过。
+# 注意口径：这是"从界面读到的配置"，不是"ping 通的实测"。第一次配好静态 IP 后，
+# 用 setup_pc_env.ps1 第 5 步的 ARP 探测证实它确实在这根线上（ICMP 常被柜子过滤）。
+CABINET_HOST = "192.168.1.100"

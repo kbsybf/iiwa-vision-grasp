@@ -50,10 +50,21 @@ class NetcfgTests(unittest.TestCase):
             self.assertIn("from netcfg import", text, name)
             self.assertIn(symbol, text, name)
 
+    def test_cabinet_address_is_in_the_same_subnet_when_known(self):
+        # 柜子地址是从 smartPAD 读来的，不是设计值。读到之后必须落在同一网段，
+        # 否则 PC 配好静态 IP 也连不上——这正是 12-07 那次"两套网段"的另一面。
+        if netcfg.CABINET_HOST is None:
+            self.skipTest("柜子地址尚未读到")
+        network = ipaddress.ip_network(netcfg.SUBNET)
+        self.assertIn(ipaddress.ip_address(netcfg.CABINET_HOST), network)
+        self.assertNotIn(netcfg.CABINET_HOST, {netcfg.PC_IP, netcfg.GRIPPER_HOST})
+
     def test_setup_script_only_mentions_known_endpoints(self):
         text = SETUP_SCRIPT.read_text(encoding="utf-8-sig")
         allowed = {netcfg.PC_IP, netcfg.GRIPPER_HOST,
                    str(ipaddress.ip_network(netcfg.SUBNET).network_address)}
+        if netcfg.CABINET_HOST:
+            allowed.add(netcfg.CABINET_HOST)
         self.assertEqual(set(QUAD.findall(text)) - allowed, set(),
                          "装机脚本里出现了未知地址（旧的 172.31.x 就是这样漏进来的）")
         self.assertIn(netcfg.PC_IP, text)
@@ -67,6 +78,15 @@ class NetcfgTests(unittest.TestCase):
         self.assertIn(str(netcfg.GRIPPER_PORT), text)
         self.assertIn("TcpTestSucceeded", text)
         self.assertIn(str(netcfg.PC_PORT), text)
+
+    def test_setup_script_probes_the_cabinet_once_its_address_is_known(self):
+        # 夹爪探针只证明"这条线上有设备"，证明不了"对面是柜子"。
+        # 柜子是反向连接的发起方，它不在线上，PC 监听再久也没用。
+        if not netcfg.CABINET_HOST:
+            self.skipTest("柜子地址尚未读到")
+        text = SETUP_SCRIPT.read_text(encoding="utf-8-sig")
+        self.assertIn(netcfg.CABINET_HOST, text)
+        self.assertIn("Get-NetNeighbor", text)
 
 
 if __name__ == "__main__":

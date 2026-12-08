@@ -8,7 +8,7 @@
 # if this script and the robot scripts disagree. Field subnet 192.168.1.0/24:
 #   PC (listener)  192.168.1.182:12225   <- the cabinet dials in here
 #   gripper        192.168.1.29:8888     <- address is known, so it doubles as the subnet probe
-#   cabinet        unknown, read it on smartPAD (it is not in the package)
+#   cabinet        192.168.1.100        <- read on smartPAD 2026-12-08 ("站点服务器 IP")
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File D:\iiwa-vision-grasp\tools\setup_pc_env.ps1
@@ -28,6 +28,7 @@ $prefix = 24
 $gripperHost = "192.168.1.29"
 $gripperPort = 8888
 $libiiwaPort = 12225
+$cabinetHost = "192.168.1.100"
 
 Write-Host "=== 1. firewall: allow inbound TCP $libiiwaPort ==="
 $ruleName = "KUKA libiiwa 12225 TCP in"
@@ -85,12 +86,40 @@ try {
     Write-Host "  probe failed: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 if ($probe -and $probe.TcpTestSucceeded) {
-    Write-Host "  OK: gripper answered. Subnet is right, go read the cabinet IP on smartPAD." -ForegroundColor Green
+    Write-Host "  OK: gripper answered. Subnet is right, now check the cabinet below." -ForegroundColor Green
 } else {
     Write-Host "  FAIL: no answer from the gripper. Check in this order:" -ForegroundColor Red
     Write-Host "    1) cable in, NIC status Up (else: plug it in and re-run)"
     Write-Host "    2) gripper powered (it answers on $gripperPort only when powered)"
     Write-Host "    3) this PC is on $want/$prefix - if not, re-run this script elevated"
+}
+
+Write-Host ""
+Write-Host "=== 5. cabinet probe: $cabinetHost (ARP) ==="
+# The cabinet is the side that dials in, so "PC is listening" is only half the story.
+# ICMP is usually filtered by the controller; ARP is not. A real MAC here proves the
+# cabinet sits on this wire - the last precondition before starting the smartPAD app.
+$icmp = $null
+try {
+    $icmp = Test-NetConnection -ComputerName $cabinetHost -InformationLevel Quiet -WarningAction SilentlyContinue
+} catch {
+    $icmp = $false
+}
+$neighbor = Get-NetNeighbor -IPAddress $cabinetHost -ErrorAction SilentlyContinue |
+    Where-Object { $_.LinkLayerAddress -and $_.LinkLayerAddress -ne "00-00-00-00-00-00" } |
+    Select-Object -First 1
+if ($neighbor) {
+    Write-Host "  OK: $cabinetHost -> MAC $($neighbor.LinkLayerAddress) ($($neighbor.State))" -ForegroundColor Green
+    if ($icmp) {
+        Write-Host "  ICMP: reply"
+    } else {
+        Write-Host "  ICMP: no reply (normal - the controller filters ping; ARP is what counts)"
+    }
+} else {
+    Write-Host "  no ARP entry for $cabinetHost. Check in this order:" -ForegroundColor Yellow
+    Write-Host "    1) the address is still 192.168.1.100 (smartPAD: 站点 / 信息)"
+    Write-Host "    2) this cable goes to the cabinet KLI port, not to a switch that only reaches the gripper"
+    Write-Host "    3) the cabinet is powered"
 }
 
 Write-Host ""
