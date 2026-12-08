@@ -31,7 +31,9 @@ from gripper import (INITIALIZED, NOT_INITIALIZED, QUERY_INITIALIZED,  # noqa: E
                      gripper_request)
 
 INITIALIZE = bytes.fromhex("FF FE FD FC 01 08 02 01 00 00 00 00 00 FB")
-STATUS_TIMEOUT_S = 5.0
+# 2026-12-08 实机首跑：推断帧下发后 5 s 窗口内状态位没变，程序报"帧可能不对"；
+# 随后复查状态已是 1。即帧是对的，是窗口短。20 s 是量级估计，实测延迟未量化。
+STATUS_TIMEOUT_S = 20.0
 
 
 def query_status():
@@ -64,11 +66,18 @@ def initialize():
     if reply != INITIALIZE:
         raise RuntimeError(f"初始化命令应答不匹配 {reply.hex(' ')}，请在现场检查")
 
-    if not wait_until_initialized(STATUS_TIMEOUT_S):
-        raise RuntimeError(
-            "初始化命令已被确认，但状态位未变为 1——推断的命令帧可能不对，请查夹爪手册"
-        )
-    return True, "初始化成功，状态位已变为 1"
+    if wait_until_initialized(STATUS_TIMEOUT_S):
+        return True, "初始化成功，状态位已变为 1"
+
+    # 窗口是诊断阈值，不是判定真值：2026-12-08 实机首跑没赶上 5 s 窗口，
+    # 复查时状态位已变 1。到期后再直读一次，避免把"生效慢"报成"帧错"——
+    # 后者会把人引去改一个正确的帧。
+    if query_status():
+        return True, f"初始化成功，但状态位生效超过 {STATUS_TIMEOUT_S:g} s（窗口偏短，不影响结果）"
+    raise RuntimeError(
+        "初始化命令已被确认，状态位始终为 0。先跑 gripper_init.py --dry-run 复查状态；"
+        "确实是 0 才怀疑推断的命令帧，请查夹爪手册"
+    )
 
 
 def main():

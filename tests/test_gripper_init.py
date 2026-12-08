@@ -81,6 +81,7 @@ class GripperInitTests(unittest.TestCase):
             gripper_init.initialize()
 
     def test_state_not_changed_after_command_is_reported(self):
+        # 帧序：查状态 → (请求前置查询, 命令回包) → 窗口 0 s 不消费帧 → 到期直读一次
         patches, _ = serve([
             NOT_INITIALIZED,
             NOT_INITIALIZED,
@@ -90,7 +91,27 @@ class GripperInitTests(unittest.TestCase):
         with patches, mock.patch.object(gripper_init, "STATUS_TIMEOUT_S", 0.0):
             with self.assertRaises(RuntimeError) as caught:
                 gripper_init.initialize()
-        self.assertIn("推断的命令帧可能不对", str(caught.exception))
+        message = str(caught.exception)
+        # 实机证明帧是对的、只是慢，所以措辞必须先让人复查状态，不能直接断言帧错。
+        self.assertIn("先跑 gripper_init.py --dry-run", message)
+        self.assertNotIn("推断的命令帧可能不对", message)
+
+    def test_slow_state_change_is_success_not_frame_error(self):
+        # 2026-12-08 实机形态：窗口内没赶上，到期后直读发现已是初始化。
+        patches, _ = serve([
+            NOT_INITIALIZED,
+            NOT_INITIALIZED,
+            gripper_init.INITIALIZE,
+            INITIALIZED,
+        ])
+        with patches, mock.patch.object(gripper_init, "STATUS_TIMEOUT_S", 0.0):
+            ok, message = gripper_init.initialize()
+        self.assertTrue(ok)
+        self.assertIn("超过", message)
+
+    def test_window_is_long_enough_for_the_measured_lag(self):
+        # 5 s 已被实机证伪；不允许再缩回去。
+        self.assertGreaterEqual(gripper_init.STATUS_TIMEOUT_S, 15.0)
 
     def test_abnormal_status_frame_is_rejected(self):
         bad = bytes.fromhex("FF FE FD FC 01 08 02 00 00 02 00 00 00 FB")
