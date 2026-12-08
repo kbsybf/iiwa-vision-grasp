@@ -88,12 +88,25 @@ class ExplainTests(unittest.TestCase):
 
 
 class ReadIiwaWiringTests(unittest.TestCase):
-    def test_preflight_runs_before_any_connection_attempt(self):
-        text = READ_IIWA.read_text(encoding="utf-8")
-        self.assertIn("from netpreflight import", text)
-        self.assertLess(text.index("probe(args.ip, args.port)"),
-                        text.index("robot = LibIiwa("),
-                        "前置自检必须发生在构造 LibIiwa 之前")
+    def test_preflight_blocks_before_any_connection_attempt(self):
+        # 这里原本是查源码文本（text.index("robot = LibIiwa(")）。建连方式一改成
+        # 交给等待线程(lambda: LibIiwa(...))，文本匹配就误报——判据比被测行为弱。
+        # 换成行为判据：自检失败时构造器一次都不许被调用。
+        import read_iiwa
+
+        calls = []
+
+        def factory(**kwargs):
+            calls.append(kwargs)
+            raise AssertionError("前置自检失败时不该尝试建连")
+
+        argv = ["read_iiwa.py", "--ip", FOREIGN, "--port", "0"]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(read_iiwa, "LibIiwa", factory):
+            with self.assertRaises(SystemExit) as caught:
+                read_iiwa.main()
+        self.assertEqual(caught.exception.code, 3)
+        self.assertEqual(calls, [], "自检失败必须发生在任何建连尝试之前")
 
     def test_failed_preflight_exits_nonzero(self):
         text = READ_IIWA.read_text(encoding="utf-8")
