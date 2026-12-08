@@ -32,11 +32,31 @@ def _grasp(result, config):
     return result
 
 
+def _missing_input(config):
+    """现场实测才能填的输入；缺一个就停，绝不假设。
+
+    depth_scale_mm 单独列在这里，因为它的失效方式最隐蔽：系数错 k 倍，所有坐标等比
+    缩放，而 plane_tol_mm / min_height_mm 这些阈值仍是"毫米"的字面值——结果是检测不到
+    目标、或检测到错误的目标，症状看起来像感知算法坏了，实际是单位错了。
+    """
+    if config.get("depth_scale_mm") is None:
+        return ("no_depth_scale",
+                "深度原始码值到毫米的乘数未提供（相机 DepthScaleUnit）；"
+                "1.0 表示 SDK 已输出毫米")
+    return None, ""
+
+
 def replay(bg, current, config):
     source = config["source"]
     if source not in ("synthetic", "recorded"):
         raise ValueError("source must be synthetic or recorded")
-    result = candidate(bg, current, config["intrinsics"], config["thresholds"])
+    reason, detail = _missing_input(config)
+    if reason:
+        return {"status": "reject", "reason": reason, "detail": detail,
+                "source": source, "frame_id": config.get("frame_id"),
+                "grasp": {"status": "blocked", "reason": reason}}
+    result = candidate(bg, current, config["intrinsics"], config["thresholds"],
+                       config["depth_scale_mm"])
     result["source"] = source
     result["frame_id"] = config["frame_id"]
     return _grasp(result, config)
@@ -44,6 +64,8 @@ def replay(bg, current, config):
 
 DEMO_CONFIG = {"source": "synthetic", "frame_id": "demo-01",
                "intrinsics": [150, 150, 40, 32],
+               # 合成帧本身就是毫米，所以 1.0；真实帧由 --record 的 JSON 给
+               "depth_scale_mm": 1.0,
                "thresholds": {"plane_tol_mm": 2, "min_height_mm": 10, "min_delta_mm": 8,
                               "max_std_mm": 4, "min_clearance_px": 3, "min_area_px": 40}}
 

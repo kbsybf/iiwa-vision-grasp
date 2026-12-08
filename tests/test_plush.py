@@ -79,5 +79,44 @@ class PlushReplayTests(unittest.TestCase):
                 self.assertIn("abc_rad", step)
 
 
+class DepthScaleTests(unittest.TestCase):
+    """深度单位必须是显式输入：系数错 k 倍，坐标就整体放大 k 倍，而检测照样通过。"""
+
+    def test_scale_is_applied_exactly_once(self):
+        # 同一场景，一份以毫米给、一份以 0.1 mm 码值给，配对应系数后结果必须一致。
+        bg, z = demo()
+        mm = replay(bg, z, DEMO_CONFIG)
+        coded = replay(bg / 0.1, z / 0.1, dict(DEMO_CONFIG, depth_scale_mm=0.1))
+        self.assertEqual(coded["status"], "candidate")
+        self.assertEqual(coded["uv_px"], mm["uv_px"])
+        np.testing.assert_allclose(coded["camera_mm"], mm["camera_mm"], atol=1e-6)
+        self.assertAlmostEqual(coded["surface_height_mm"], mm["surface_height_mm"], places=6)
+        self.assertEqual(coded["mask_px"], mm["mask_px"])
+
+    def test_missing_scale_blocks_before_any_geometry(self):
+        # 传进去的是 None 帧：闸门若真在 candidate() 之前，就不会抛 TypeError。
+        config = {k: v for k, v in DEMO_CONFIG.items() if k != "depth_scale_mm"}
+        r = replay(None, None, config)
+        self.assertEqual(r["status"], "reject")
+        self.assertEqual(r["reason"], "no_depth_scale")
+        self.assertEqual(r["grasp"]["status"], "blocked")
+        self.assertEqual(r["grasp"]["reason"], "no_depth_scale")
+        self.assertNotIn("camera_mm", r)
+
+    def test_non_positive_or_nan_scale_is_a_config_error(self):
+        bg, z = demo()
+        for bad in (0.0, -1.0, float("nan")):
+            with self.assertRaises(ValueError):
+                replay(bg, z, dict(DEMO_CONFIG, depth_scale_mm=bad))
+
+    def test_wrong_scale_is_silent_hence_the_gate(self):
+        # 这条不是期望行为，是记录失效方式：系数错 10 倍，检测仍然 candidate，
+        # 只有坐标值暴露问题。所以不能靠"能不能检测到"来判断单位对不对。
+        bg, z = demo()
+        r = replay(bg, z, dict(DEMO_CONFIG, depth_scale_mm=10.0))
+        self.assertEqual(r["status"], "candidate")
+        self.assertAlmostEqual(r["camera_mm"][2], 6500.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

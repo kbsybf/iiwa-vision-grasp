@@ -1,4 +1,8 @@
-"""Single-target offline depth processing; all geometry is in millimetres."""
+"""Single-target offline depth processing.
+
+相机输出的是"原始码值"，不是毫米。换算只在 candidate() 入口做一次（depth_scale_mm），
+从这里往下全链路都是 mm，所以所有阈值不必跟着相机单位改——它们只表达毫米含义。
+"""
 import cv2
 import numpy as np
 
@@ -41,8 +45,17 @@ def table_plane(points, tolerance):
     return normal, -float(normal @ center)
 
 
-def candidate(background, current, intrinsics, policy):
-    bg, z = (np.asarray(a, dtype=float) for a in (background, current))
+def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0):
+    """Locate one target and return its camera-frame point in millimetres.
+
+    depth_scale_mm 是相机原始码值到毫米的乘数（图漾的 DepthScaleUnit）：输出已是毫米
+    时填 1.0，0.1 mm 码值时填 0.1。默认 1.0 是为了让合成帧与既有测试不用改，真实
+    链路必须由 pipeline 显式传入——缺了就阻断，见 pipeline._missing_input()。
+    """
+    scale = float(depth_scale_mm)
+    if not np.isfinite(scale) or scale <= 0:
+        raise ValueError("invalid depth_scale_mm")
+    bg, z = (np.asarray(a, dtype=float) * scale for a in (background, current))
     if bg.ndim != 2 or z.shape != bg.shape or min(z.shape) < 5:
         raise ValueError("expected two aligned 2D depth frames")
     ray = rays(z.shape, intrinsics)
