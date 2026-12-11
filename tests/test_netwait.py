@@ -98,12 +98,17 @@ class WaitTests(unittest.TestCase):
 
 
 class MainTimeoutTests(unittest.TestCase):
+    # 与 test_statecheck 同一处耦合：main() 会先 bind 再等回连，默认地址取自
+    # netcfg.PC_IP。等待行为不该由"这台机器在不在机器人网段"决定，所以固定用
+    # 回环 + 端口 0；错误地址能不能被前置自检拦住，由 test_netpreflight 负责。
+    LOOPBACK_ARGS = ("--ip", "127.0.0.1", "--port", "0")
+
     def run_main(self, robot_factory, argv=("--timeout", "0.2")):
         original = read_iiwa.LibIiwa
         read_iiwa.LibIiwa = robot_factory
         buffer = io.StringIO()
         saved = sys.argv
-        sys.argv = ["read_iiwa.py", *argv]
+        sys.argv = ["read_iiwa.py", *self.LOOPBACK_ARGS, *argv]
         code = None
         try:
             with contextlib.redirect_stdout(buffer):
@@ -139,6 +144,17 @@ class MainTimeoutTests(unittest.TestCase):
         self.assertIsNone(code)
         self.assertIn("PASS", output)
         self.assertIn("192.168.1.100", output)
+
+    def test_wait_behaviour_does_not_depend_on_the_local_nic(self):
+        # 改了本机的监听地址，等待逻辑的结论必须不变。
+        # 2026-12-11 之前这里漏了：run_main 用默认 --ip，前置自检 bind 失败退出 3，
+        # 三个用例恒红，且与"等待/超时有没有实现对"完全无关。
+        from unittest import mock
+
+        with mock.patch.object(read_iiwa, "PC_IP", "203.0.113.7"):
+            code, output = self.run_main(FastRobot, argv=("--timeout", "5"))
+        self.assertIsNone(code)
+        self.assertIn("PASS", output)
 
 
 if __name__ == "__main__":
