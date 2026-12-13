@@ -22,6 +22,7 @@ from libiiwa import (ControlInterface, ControlMode, ExecutionType, LibIiwa,  # n
                      MotionType)
 from move_z_close_libiiwa import (PC_IP, PC_PORT, checked_state, near_pose,  # noqa: E402
                                   require_accepted)
+from netcfg import DOUBLE_PRECISION  # noqa: E402
 import statecheck  # noqa: E402
 
 # Same 14-byte frame as gripper.OPEN, with the opening byte free.
@@ -268,13 +269,15 @@ def log_attempt(path, grasp_xyz, readback, group, duration_s, ok, failure, note)
     })
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, required=True, help="pipeline.py 输出的 JSON")
     parser.add_argument("--execute", action="store_true", help="允许在 RUN 确认后实机运动")
     parser.add_argument("--tool", type=int, default=0, help="控制柜工具数据编号，默认 0 即 Gripper /Tcp1")
     parser.add_argument("--ip", default=PC_IP, help=f"上位机自己的 IPv4，默认取自联调包 {PC_IP}")
     parser.add_argument("--port", type=int, default=PC_PORT, help=f"监听端口，默认 {PC_PORT}")
+    parser.add_argument("--double", action="store_true", default=DOUBLE_PRECISION,
+                        help="柜内 LibIiwa 按双精度通信时才加；默认取 netcfg.DOUBLE_PRECISION")
     parser.add_argument("--log", type=Path, help="追加试次记录 CSV")
     parser.add_argument("--group", choices=("固定", "随机"), help="写日志时必填：本轮属于固定点还是随机摆位")
     parser.add_argument("--note", default="", help="写入记录的备注")
@@ -292,8 +295,9 @@ if __name__ == "__main__":
     for warning in (payload.get("plan") or {}).get("warnings", []):
         print(f"[警告] {warning}")
 
-    print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}", flush=True)
-    robot = LibIiwa(ip=args.ip, port=args.port)
+    print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}"
+          f"（{'双' if args.double else '单'}精度，须与柜侧过程数据页一致）", flush=True)
+    robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
     started = monotonic()
     readback = {"frame_id": payload.get("frame_id", "")}
     try:
@@ -312,3 +316,7 @@ if __name__ == "__main__":
         log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                     monotonic() - started, True, "无",
                     " ".join(part for part in (args.note, readback_note) if part))
+
+
+if __name__ == "__main__":
+    main()

@@ -7,7 +7,7 @@ import argparse
 import sys
 
 from libiiwa import LibIiwa
-from netcfg import PC_IP, PC_PORT
+from netcfg import DOUBLE_PRECISION, PC_IP, PC_PORT
 from netpreflight import OK, explain, probe
 from netwait import peer_address, wait_for_connect
 from statecheck import describe, problems
@@ -17,8 +17,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ip", default=PC_IP, help="Local wired IPv4")
     parser.add_argument("--port", type=int, default=PC_PORT)
-    parser.add_argument("--double", action="store_true",
-                        help="柜内 LibIiwa 按双精度发状态时才加；默认单精度")
+    parser.add_argument("--double", action="store_true", default=DOUBLE_PRECISION,
+                        help="柜内 LibIiwa 按双精度发状态时才加；默认取 netcfg.DOUBLE_PRECISION")
     parser.add_argument("--timeout", type=float, default=None,
                         help="等回连的秒数；不给则一直等（上游行为）。等不到时退出码 4")
     args = parser.parse_args()
