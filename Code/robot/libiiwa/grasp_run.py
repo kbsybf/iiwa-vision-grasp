@@ -29,6 +29,9 @@ import statecheck  # noqa: E402
 GRIPPER_FRAME = bytes.fromhex("FF FE FD FC 01 06 02 01 00 64 00 00 00 FB")
 BASE_TIMEOUT_S = 45.0
 SETTLE_TOLERANCE = 5
+# "稳定"的窗口：连续这么多次回读相同才算停住。窗口本身是时序猜测（0.25 s × 3
+# ≈ 0.5 s），真机定档前不要当真；这条只保证"等于基线"的读数不会被当稳定。
+SETTLE_SAMPLES = 3
 
 # 起点姿态闸门。plan 的姿态是全程常数，控制柜在 LIN 里会自己插补到目标姿态，
 # 所以起点姿态差得多时，第一条 pre_grasp 变成"边平移边大角度转向"的一次扫描：
@@ -95,24 +98,37 @@ def opening_frame(percent):
 def move_gripper(percent, timeout_s=6.0):
     """Drive the gripper and return the opening it actually reaches.
 
-    A closed command cannot reach 0% while a toy is between the fingers, so equality
-    with the target is not the success condition. Reaching the target (empty grasp) or
-    holding a stable non-target opening (object grasped) both count as settled.
+    A closed command cannot reach 0% while an object is between the fingers, so
+    equality with the target is not the success condition. Reaching the target
+    (empty grasp) or holding a stable opening away from the pre-command one
+    (object grasped) both count as settled.
+
+    指令前的开度必须先读，它是"夹爪到底动没动"的唯一参照。帧发出到机械动作起来
+    之间有一段静止，这段静止与"夹住不动"在回读上完全一样；把"连续三次读数相同"
+    直接当稳定，就等于允许"还没动"被判 settled——合爪会以原开度报成功（指间
+    其实空着），抬升时掉件，失败被记成掉落而不是夹持。所以：等于基线的读数
+    绝不构成稳定。
     """
     frame = opening_frame(percent)
+    before = opening_percent()
     if gripper_request(frame) != frame:
         raise RuntimeError("夹爪动作指令已发送，应答未确认，请在现场检查")
     deadline = monotonic() + timeout_s
-    history = []
+    window = []
     while monotonic() < deadline:
         value = opening_percent()
         if value == percent:
             return value
-        history.append(value)
-        if len(history) >= 3 and len(set(history[-3:])) == 1:
-            return value
+        if value == before:
+            window.clear()          # 回到基线 = 没动或已退回，不算稳定
+        else:
+            window.append(value)
+            if len(window) >= SETTLE_SAMPLES and len(set(window[-SETTLE_SAMPLES:])) == 1:
+                return value
         sleep(0.25)
-    raise RuntimeError(f"夹爪 {timeout_s:g} 秒内既未到 {percent}% 也未稳定")
+    raise RuntimeError(
+        f"夹爪 {timeout_s:g} 秒内既未到 {percent}%，也未在非基线开度上稳定"
+        f"（指令前 {before}%）")
 
 
 def motion_constant(motion):
