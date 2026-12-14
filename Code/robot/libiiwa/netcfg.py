@@ -15,6 +15,17 @@ tests/test_netcfg.py 会拦住"脚本又改回另一个网段"这类漂移。
 PC_IP = "192.168.1.182"
 PC_PORT = 12225
 
+# 单/双精度口径的唯一来源。
+#
+# 出处：2026-12-08 在 smartPAD「站点 / 过程数据」页、T1 下读出
+#   `Use double precision = false`（与 PC 侧客户端默认值一致，这是第二个独立来源）。
+# 为什么必须集中一处：libiiwa 只按"每个值几字节"拆状态帧。两端不一致时状态侧
+# 不抛异常、只给假数（见 statecheck.py），命令侧才会报错。所以口径不能每个脚本
+# 各写死一份——那是最典型的"改了一处、忘了另一处"。
+# 现场若把该页改成 true：改这里一个布尔即可，三个构造 LibIiwa 的脚本
+# （read_iiwa / move_z_close_libiiwa / grasp_run）一起跟着变，不用逐个加参数。
+DOUBLE_PRECISION = False
+
 GRIPPER_HOST = "192.168.1.29"
 GRIPPER_PORT = 8888
 GRIPPER_ADDRESS = (GRIPPER_HOST, GRIPPER_PORT)

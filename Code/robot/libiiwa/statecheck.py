@@ -69,7 +69,8 @@ def _structural(state):
     absurd = [v for v in flat if abs(v) > ABSURD]
     if absurd:
         out.append(f"位姿分量出现 {absurd[0]:.3e} 这一量级，只能是字节解析口径不对："
-                   f"柜内 LibIiwa 应用与 PC 侧 double_precision 不一致（当前脚本写死 False）")
+                   f"柜内 LibIiwa 应用与 PC 侧 double_precision 不一致"
+                   f"（改 netcfg.DOUBLE_PRECISION，或本次运行加 --double）")
         return out
     return out
 

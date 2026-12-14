@@ -104,6 +104,12 @@ BAD_STATE = {"joint_position": [0.0] * 7,
              "cartesian_position": [3.4e38, 0.0, 0.0],
              "cartesian_orientation": [0.0] * 3}
 
+# read_iiwa 在真正建连之前会 bind 一次（监听前置自检），所以跑 main() 就必须给
+# 一个本机动得了的地址。这里用回环 + 端口 0（交给系统分配），把"这台机器此刻
+# 是否在机器人网段"这个变量从被测行为里剔掉；本文件测的是状态判据，不是网卡。
+# 自检本身有没有拦住错误地址，由 test_netpreflight 用真实网卡地址负责。
+LOOPBACK_ARGS = ("--ip", "127.0.0.1", "--port", "0")
+
 
 class ScriptBehaviourTests(unittest.TestCase):
     """脚本必须真的因为自检失败而收工，不是"算了但没管"。
@@ -136,7 +142,7 @@ class ScriptBehaviourTests(unittest.TestCase):
         read_iiwa.LibIiwa = FakeRobot
         buffer = io.StringIO()
         saved = sys.argv
-        sys.argv = ["read_iiwa.py", *argv]
+        sys.argv = ["read_iiwa.py", *LOOPBACK_ARGS, *argv]
         code = None
         try:
             with contextlib.redirect_stdout(buffer):
@@ -172,6 +178,23 @@ class ScriptBehaviourTests(unittest.TestCase):
         code, _, _, closed = self.run_main(BAD_STATE)
         self.assertEqual(code, 2)
         self.assertTrue(closed)
+
+    def test_behaviour_tests_do_not_depend_on_the_local_nic(self):
+        """把 netcfg 里的地址换成一台不存在的机器，本文件的行为判据不许跟着变。
+
+        2026-12-11 之前这里漏了：run_main() 用 read_iiwa 的默认 --ip，前置自检
+        会真的 bind PC_IP，于是笔记本一离开机器人网段（以太网 Disconnected、
+        地址落在 169.254.x），这 5 项就恒红，退出码统一是 3。恒红的套件比没有
+        测试更糟——它把真回归也一起染成红色，没人再分辨。
+        这条守卫的判据是行为级的：改掉默认地址，结论必须不变。
+        """
+        from unittest import mock
+
+        import read_iiwa
+
+        with mock.patch.object(read_iiwa, "PC_IP", "203.0.113.7"):
+            code, _, _, _ = self.run_main(BAD_STATE)
+        self.assertEqual(code, 2, "状态判据不该因为本机网卡地址变了而改变")
 
 
 if __name__ == "__main__":

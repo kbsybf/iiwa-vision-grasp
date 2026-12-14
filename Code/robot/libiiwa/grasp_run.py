@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -21,11 +22,69 @@ from libiiwa import (ControlInterface, ControlMode, ExecutionType, LibIiwa,  # n
                      MotionType)
 from move_z_close_libiiwa import (PC_IP, PC_PORT, checked_state, near_pose,  # noqa: E402
                                   require_accepted)
+from netcfg import DOUBLE_PRECISION  # noqa: E402
+import statecheck  # noqa: E402
 
 # Same 14-byte frame as gripper.OPEN, with the opening byte free.
 GRIPPER_FRAME = bytes.fromhex("FF FE FD FC 01 06 02 01 00 64 00 00 00 FB")
 BASE_TIMEOUT_S = 45.0
 SETTLE_TOLERANCE = 5
+# "稳定"的窗口：连续这么多次回读相同才算停住。窗口本身是时序猜测（0.25 s × 3
+# ≈ 0.5 s），真机定档前不要当真；这条只保证"等于基线"的读数不会被当稳定。
+SETTLE_SAMPLES = 3
+
+# 起点姿态闸门。plan 的姿态是全程常数，控制柜在 LIN 里会自己插补到目标姿态，
+# 所以起点姿态差得多时，第一条 pre_grasp 变成"边平移边大角度转向"的一次扫描：
+# 路径没人预演过，而超时只按平移距离算。5° 的依据是 100 mm 预抓取净空下
+# 100*tan(5°)≈8.7 mm 的横向偏移，已接近 20 mm 预算的一半。
+ORIENT_GATE_DEG = 5.0
+# 起点必须不低于抓取点高度：桌面抓取只能自上而下接近，起点在抓取面以下
+# 说明工具已经在桌面/工件下面，此时去 pre_grasp 是先向上穿出来。0 是地板值，不是安全余量。
+START_ABOVE_GRASP_MM = 0.0
+
+
+def orientation_error_deg(state_abc, plan_abc):
+    """两个姿态的夹角（度）。约定与 pose.euler_zyx 一致：内禀 ZYX，与 libiiwa 同源。"""
+    plan = Rotation.from_euler("ZYX", np.asarray(plan_abc, dtype=float))
+    actual = Rotation.from_euler("ZYX", np.asarray(state_abc, dtype=float))
+    return float(np.degrees((plan.inv() * actual).magnitude()))
+
+
+def start_pose_problems(state, steps):
+    """第一次下发运动指令之前的起点校验：返回问题列表，空列表才允许下发。
+
+    这不是"再读一遍状态"。它挡的是三类在离线阶段看不见、在实机上等于白跑一次的
+    情况：①这一帧状态本身是假的（单/双精度口径不一致时的全零或 1e38），②起点姿态
+    与 plan 相差太大，③起点已经在抓取面以下。任何一条命中都必须一条指令都不发。
+    """
+    problems = []
+    for message in statecheck.problems(state):
+        problems.append(f"起点状态未通过自检：{message}")
+    if problems:
+        return problems  # 数不可信时，后面的角度/高度比较没有意义
+
+    motion = [step for step in steps if step["motion"] != "gripper"]
+    if not motion:
+        return ["序列里没有运动步骤"]
+    try:
+        error = orientation_error_deg(state["cartesian_orientation"], motion[0]["abc_rad"])
+    except (TypeError, ValueError) as problem:
+        return [f"起点姿态无法换算（{problem}），拒绝下发"]
+    if error > ORIENT_GATE_DEG:
+        problems.append(
+            f"起点姿态与 plan 相差 {error:.1f}°，超过 {ORIENT_GATE_DEG:g}° 闸门："
+            f"第一条 LIN 会边平移边转向，路径未预演且超时不覆盖转向；"
+            f"先把工具摆到 plan 姿态再跑")
+
+    descend = next((step for step in motion if step["name"] == "descend"), None)
+    if descend is not None:
+        start_z_mm = 1000.0 * float(state["cartesian_position"][2])
+        grasp_z_mm = float(descend["target_mm"][2])
+        if start_z_mm < grasp_z_mm + START_ABOVE_GRASP_MM:
+            problems.append(
+                f"起点 Z={start_z_mm:.1f} mm 低于抓取点 Z={grasp_z_mm:.1f} mm："
+                f"桌面抓取只能自上而下接近，本轮起点不合法")
+    return problems
 
 
 def opening_frame(percent):
@@ -39,24 +98,37 @@ def opening_frame(percent):
 def move_gripper(percent, timeout_s=6.0):
     """Drive the gripper and return the opening it actually reaches.
 
-    A closed command cannot reach 0% while a toy is between the fingers, so equality
-    with the target is not the success condition. Reaching the target (empty grasp) or
-    holding a stable non-target opening (object grasped) both count as settled.
+    A closed command cannot reach 0% while an object is between the fingers, so
+    equality with the target is not the success condition. Reaching the target
+    (empty grasp) or holding a stable opening away from the pre-command one
+    (object grasped) both count as settled.
+
+    指令前的开度必须先读，它是"夹爪到底动没动"的唯一参照。帧发出到机械动作起来
+    之间有一段静止，这段静止与"夹住不动"在回读上完全一样；把"连续三次读数相同"
+    直接当稳定，就等于允许"还没动"被判 settled——合爪会以原开度报成功（指间
+    其实空着），抬升时掉件，失败被记成掉落而不是夹持。所以：等于基线的读数
+    绝不构成稳定。
     """
     frame = opening_frame(percent)
+    before = opening_percent()
     if gripper_request(frame) != frame:
         raise RuntimeError("夹爪动作指令已发送，应答未确认，请在现场检查")
     deadline = monotonic() + timeout_s
-    history = []
+    window = []
     while monotonic() < deadline:
         value = opening_percent()
         if value == percent:
             return value
-        history.append(value)
-        if len(history) >= 3 and len(set(history[-3:])) == 1:
-            return value
+        if value == before:
+            window.clear()          # 回到基线 = 没动或已退回，不算稳定
+        else:
+            window.append(value)
+            if len(window) >= SETTLE_SAMPLES and len(set(window[-SETTLE_SAMPLES:])) == 1:
+                return value
         sleep(0.25)
-    raise RuntimeError(f"夹爪 {timeout_s:g} 秒内既未到 {percent}% 也未稳定")
+    raise RuntimeError(
+        f"夹爪 {timeout_s:g} 秒内既未到 {percent}%，也未在非基线开度上稳定"
+        f"（指令前 {before}%）")
 
 
 def motion_constant(motion):
@@ -90,9 +162,41 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
             print(f"[{index}/{len(steps)}] {step['name']}: "
                   f"XYZ [mm] {np.round(step['target_mm'], 2).tolist()} "
                   f"{step['motion'].upper()} {step['speed_mm_s']:g} mm/s")
+    motion_steps = [step for step in steps if step["motion"] != "gripper"]
+    if not motion_steps:
+        raise RuntimeError("序列里没有运动步骤")
+    abc = motion_steps[0]["abc_rad"]
+    if not all(np.allclose(step["abc_rad"], abc, atol=1e-6) for step in motion_steps):
+        raise RuntimeError("步骤姿态不一致，本脚本只做保持姿态的平移；姿态变化需另行验证")
+
+    def gate(current):
+        """起点校验：打印测量值，返回问题列表。实机路径上过两次——RUN 之前给操作员看，
+        设完模式后再过一次，因为 RUN 到下发之间人可能手动动过臂。"""
+        found = start_pose_problems(current, steps)
+        if found and found[0].startswith("起点状态未通过自检"):
+            print("起点姿态偏差：状态帧不可信，不换算")  # 假数上算角度只会给人错觉
+        else:
+            try:
+                error = orientation_error_deg(current["cartesian_orientation"], abc)
+                print(f"起点姿态偏差 {error:.1f}°（闸门 {ORIENT_GATE_DEG:g}°）")
+            except (KeyError, TypeError, ValueError):
+                print("起点姿态偏差：无法换算")
+        for message in found:
+            print(f"  [起点校验] {message}")
+        if not found:
+            print("  起点校验通过")
+        return found
+
+    # 预览也过一遍闸门：人在预览阶段就知道"这个起点实机会被拒"，而不是敲完 RUN 才被拒。
+    # 这里只读状态、不要求"就绪"——预览的价值就在于还没上使能时先把路径看清楚。
+    state = checked_state(robot)
+    problems = gate(state)
     if not execute:
         print("预览结束。实机执行请加 --execute 并输入 RUN。")
         return False, ""
+    if problems:
+        raise RuntimeError("起点校验未通过，未下发任何运动指令")
+
     if input("确认运行模式、路径与夹口净空后输入 RUN: ").strip().upper() != "RUN":
         print("已取消，未发送任何指令。")
         return False, ""
@@ -104,12 +208,8 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
     state = checked_state(robot)
     if state["has_active_motion"] or not state["is_ready_to_move"]:
         raise RuntimeError("机械臂未就绪")
-    motion_steps = [step for step in steps if step["motion"] != "gripper"]
-    if not motion_steps:
-        raise RuntimeError("序列里没有运动步骤")
-    abc = motion_steps[0]["abc_rad"]
-    if not all(np.allclose(step["abc_rad"], abc, atol=1e-6) for step in motion_steps):
-        raise RuntimeError("步骤姿态不一致，本脚本只做保持姿态的平移；姿态变化需另行验证")
+    if gate(state):
+        raise RuntimeError("起点校验未通过，未下发任何运动指令")
 
     notes, held = [], None
     for step in steps:
@@ -185,13 +285,15 @@ def log_attempt(path, grasp_xyz, readback, group, duration_s, ok, failure, note)
     })
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", type=Path, required=True, help="pipeline.py 输出的 JSON")
     parser.add_argument("--execute", action="store_true", help="允许在 RUN 确认后实机运动")
     parser.add_argument("--tool", type=int, default=0, help="控制柜工具数据编号，默认 0 即 Gripper /Tcp1")
     parser.add_argument("--ip", default=PC_IP, help=f"上位机自己的 IPv4，默认取自联调包 {PC_IP}")
     parser.add_argument("--port", type=int, default=PC_PORT, help=f"监听端口，默认 {PC_PORT}")
+    parser.add_argument("--double", action="store_true", default=DOUBLE_PRECISION,
+                        help="柜内 LibIiwa 按双精度通信时才加；默认取 netcfg.DOUBLE_PRECISION")
     parser.add_argument("--log", type=Path, help="追加试次记录 CSV")
     parser.add_argument("--group", choices=("固定", "随机"), help="写日志时必填：本轮属于固定点还是随机摆位")
     parser.add_argument("--note", default="", help="写入记录的备注")
@@ -209,8 +311,9 @@ if __name__ == "__main__":
     for warning in (payload.get("plan") or {}).get("warnings", []):
         print(f"[警告] {warning}")
 
-    print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}", flush=True)
-    robot = LibIiwa(ip=args.ip, port=args.port)
+    print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}"
+          f"（{'双' if args.double else '单'}精度，须与柜侧过程数据页一致）", flush=True)
+    robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
     started = monotonic()
     readback = {"frame_id": payload.get("frame_id", "")}
     try:
@@ -229,3 +332,7 @@ if __name__ == "__main__":
         log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                     monotonic() - started, True, "无",
                     " ".join(part for part in (args.note, readback_note) if part))
+
+
+if __name__ == "__main__":
+    main()

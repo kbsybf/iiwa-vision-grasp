@@ -9,7 +9,7 @@ from scipy.spatial.transform import Rotation
 
 from gripper import CLOSE, OPEN, opening_percent, set_and_verify_opening
 from libiiwa import ControlInterface, ControlMode, Error, ExecutionType, LibIiwa, MotionType
-from netcfg import PC_IP, PC_PORT
+from netcfg import DOUBLE_PRECISION, PC_IP, PC_PORT
 
 MOVE_M = 0.050
 SPEED_M_S = 0.005
@@ -107,8 +107,9 @@ def main():
     parser.add_argument("--down-open", action="store_true", help="Move -50 mm along World Z and open the gripper")
     args = parser.parse_args()
 
-    print(f"等待 smartPAD 启动 LibIiwa，监听 {PC_IP}:{PC_PORT}", flush=True)
-    robot = LibIiwa(ip=PC_IP, port=PC_PORT)
+    print(f"等待 smartPAD 启动 LibIiwa，监听 {PC_IP}:{PC_PORT}"
+          f"（{'双' if DOUBLE_PRECISION else '单'}精度，须与柜侧过程数据页一致）", flush=True)
+    robot = LibIiwa(ip=PC_IP, port=PC_PORT, double_precision=DOUBLE_PRECISION)
     try:
         # This timeout is exposed by the communication object in the bundled libiiwa version.
         robot._communication.set_timeout(2.5)
