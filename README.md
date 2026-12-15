@@ -204,11 +204,27 @@ xyz_m   = T_world_tcp[:3, 3] / 1000
 abc_rad = euler_zyx(T_world_tcp[:3, :3])
 ```
 
-- `T_grasp_tcp`：抓取系 → 控制柜 TCP。**必须实测**。工具数据还停在法兰（`/Tcp1` 与 `Gripper (Root)` 重合）时它等于 `translate(0,0,-L)`，L 是法兰到指尖距离（约 50–100 mm），漏掉就是同量级系统偏差，直接击穿 20 mm 指标。
+- `T_grasp_tcp`：抓取系 → 控制柜 TCP。**必须实测**。工具数据还停在法兰（`/Tcp1` 与 `Gripper (Root)` 重合）时它等于 `translate(0,0,-L)`，L 是 Tcp1 系下接触点到原点的距离（12-15 四点法实测 `p≈(-0.58, 3.00, 200.45) mm`，已填入 `examples/demo_config.json`），漏掉就是同量级系统偏差，直接击穿 20 mm 指标。
 - `grasp_depth_mm`：TCP 越过表面点的深度，正值表示继续下压。
 - 顶抓且 `yaw_deg=0` 时解为 `A=0, B=0, C=π`；`yaw_deg` 直接进 A。
 
 `T_grasp_tcp` 传 `None` 抛异常；平移接近 0 时在结果里挂 `warning`——那基本意味着没标定，仍是法兰中心。
+
+### grasp/tcp_four_point.py — 工具 TCP 四点法解算
+
+示教器「工具 Gripper / TCP Tcp1 / 全局」页的四组读数进来，输出 Tcp1/法兰系下的接触点偏移 `p`、固定点 `q`、逐点残差、留一法漂移和 `T_grasp_tcp`。纯离线，不连机器人。
+
+| 函数 | 作用 |
+| --- | --- |
+| `solve(points)` | 解 `R_i·p + t_i = q`；设计矩阵秩 <6（姿态共轴）直接拒绝；残差 >10 mm 或留一法漂移 >15 mm 标 `check`（只是粗筛，不是验收口径） |
+| `grasp_tcp_matrix(p_mm)` | 按仓库约定（抓取系与 Tcp1 同姿态，R=I）生成 `T_grasp_tcp`，平移 = `-p` |
+| `parse_point(text)` | `标签\|X,Y,Z\|A,B,C` 或 `X,Y,Z\|A,B,C`（mm/度） |
+
+```
+.venv/Scripts/python -m grasp.tcp_four_point --point "P1|X,Y,Z|A,B,C" --point ...
+```
+
+只解位置，不解绕 Z 的安装角（ABC）：四点法对这个角不可观，`R=I` 假定两指张开方向沿 Tcp1 的 Y；实际安装有偏角时用 `yaw_deg` 吸收。**四点法结果只填 PC 侧 `T_grasp_tcp`，柜内 `Tcp1` 保持与法兰根重合**，两边都填会重复补偿一个杆长。
 
 ### grasp/sequence.py — 动作序列
 
@@ -379,7 +395,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 
 ## 十、风险与应对
 
-1. **工具 TCP 未标定**。`/Tcp1` 与 `Gripper (Root)` 重合时 TCP 在法兰中心，视觉点按指尖算会系统性偏一个夹爪长度（50–100 mm），远超 20 mm 指标。必须先测 TCP 并写入工具数据，代码里已强制阻断。
+1. **工具 TCP 已实测（12-15 四点法），但只标了位置**。`/Tcp1` 与 `Gripper (Root)` 重合时 TCP 在法兰中心；接触点实测在 Tcp1 系 `p=(-0.576, 2.999, 200.449) mm`（残差 RMS 2.85 mm、留一法最大漂移 8.4 mm），已填入 `examples/demo_config.json` 的 `T_grasp_tcp`。绕 Z 的安装角四点法测不出，由 `yaw_deg` 吸收，首通前须目视确认两指方向；该偏移只填 PC 配置，柜内工具数据保持为 0，否则重复补偿一个杆长。
 2. **上位机 IP 会变**。libiiwa 是反向连接：上位机 bind 端口等机器人回连，所以 IP 一变就有三处要同步，漏一个就收不到回连——控制柜 Java 工程的 `controller_ip`、`read_iiwa.py` 的 `--ip`、`move_z_close_libiiwa.py` 里硬编码的 `PC_IP`（这个脚本没有 `--ip` 参数，换了机器要改那一行）。`grasp_run.py` 用 `--ip` 覆盖，不用改文件。
 3. **SmartServo 授权与端口**。现场跑过的是 `PcControl`（30006），libiiwa 需要 `LibIiwa`（12225），两者不是一回事。日志出现过 `PC request: request_incomplete`，协议健壮性要盯。
 4. **部署依赖**。`libiiwa.py` 不在联调包内，需从上游 commit `a17a49114cbbbc1a794d66eaccd6e41586c75441` 取；Java 6 构建需 4 处显式类型转换；`processDataContainer` 合入 `RoboticsAPI.data.xml`。
