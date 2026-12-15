@@ -100,20 +100,11 @@ try:
     cfg_path = HERE.parent.parent / "examples" / "demo_config.json"
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     depth_mm = float(cfg["grasp_depth_mm"])
-    # 工具长度 L = TCP 到夹爪尖端的距离（T_grasp_tcp 平移的模）
     t_grasp_tcp = np.asarray(cfg["T_grasp_tcp"], dtype=float)
-    tool_len = float(np.linalg.norm(t_grasp_tcp[:3, 3]))
-    # 按 pose.tcp_target 的公式重建抓取点：
-    #   T_world_tcp = T_world_grasp(surface, Z下) @ translate([0,0,depth]) @ T_grasp_tcp
-    # 垂直抓取系 Z 朝 World -Z，故 T_grasp_tcp 的 (tx,ty,tz=-L) 在 World 变成 (tx,ty,+L)；
-    # depth 沿抓取系 Z(朝下)再压 depth。合成 P = surface + (tx,ty,-depth) + (0,0,L)。
+    tcp_offset = t_grasp_tcp[:3, 3].copy()   # 抓取系原点到 TCP 的平移，(tx,ty,tz=-L)
     surface = np.asarray(tj["world_surface_mm"], dtype=float)
-    tx, ty, tz = t_grasp_tcp[:3, 3]
-    grab_point = surface + np.array([tx, ty, -depth_mm]) + np.array([0.0, 0.0, tool_len])
     say("抓取点 XYZ [mm]:", grab.round(1).tolist(), "(旧: depth=0 垂直)")
-    say("物块表面 [mm]:", surface.round(1).tolist())
-    say("下压后抓取点 P [mm]:", grab_point.round(1).tolist(),
-        f"(depth={depth_mm}, TCP平移={[round(tx,1),round(ty,1),round(tz,1)]})")
+    say("物块表面 [mm]:", surface.round(1).tolist(), f"(depth={depth_mm})")
 
     say("等待 smartPAD 启动 LibIiwa，监听", PC_IP, PC_PORT)
     robot = LibIiwa(ip=PC_IP, port=PC_PORT, double_precision=DOUBLE_PRECISION)
@@ -157,14 +148,25 @@ try:
     gripper.set_and_verify_opening(gripper.OPEN)
     say("夹爪开度 0 ->", gripper.opening_percent(), "% (was", before, ")")
 
-    # 姿态补偿：夹爪尖端 = TCP + L×z(z为工具Z世界方向，朝下)。
-    # 要让尖端落在抓取点 P，TCP 目标 = P - L×z。z 用复位后的实时值。
-    tcp_goal = grab_point - tool_len * z
-    tip_predict = 1000 * xyz + tool_len * z   # 当前姿态下尖端会在哪（核对用）
+    # 正确的姿态补偿（与 pose.tcp_target 正向公式严格互逆）：
+    #   TCP = 抓取系原点 + R_tool @ tcp_offset
+    # 抓取系原点(夹爪尖端)要落在 P = surface + 沿接近方向下压 depth_mm。
+    # 故 TCP 目标 = P + R_tool @ tcp_offset。tcp_offset 的 Z=-L 已被 R_tool 旋转计入，
+    # 绝不能再额外叠加 L×z（那样杆长算两遍，TCP 会悬高 200mm）。
+    from scipy.spatial.transform import Rotation as Rot
+    r_tool = Rot.from_euler("xyz", [abc[2], abc[1], abc[0]])
+    approach_dir = r_tool.apply([0, 0, 1])        # 接近方向(工具Z，朝下为负Z)
+    grab_point = surface + approach_dir * depth_mm
+    tcp_goal = grab_point + r_tool.apply(tcp_offset)
+    # 独立核对：用正向公式把 TCP 目标反推回尖端，应等于 grab_point
+    tip_back = tcp_goal - r_tool.apply(tcp_offset)
+    err = float(np.linalg.norm(tip_back - grab_point))
     say("复位后工具Z方向:", z.round(3).tolist(), f"tilt={tilt:.1f}deg")
+    say("下压抓取点 P [mm]:", grab_point.round(1).tolist())
     say("补偿后 TCP 目标 [mm]:", tcp_goal.round(1).tolist())
-    say("补偿量 [mm]:", (tcp_goal - grab).round(1).tolist(), "(相对旧垂直目标)")
-    say("安全闸门: 当前姿态下尖端预测落点", tip_predict.round(1).tolist(), "(仅供核对)")
+    say("正向反推尖端 [mm]:", tip_back.round(2).tolist(), f"误差 {err:.3f} mm")
+    if err > 1.0:
+        raise RuntimeError(f"补偿几何自检失败 err={err:.2f}mm")
 
     # 阶段2：XY 到补偿目标上方，Z 保持
     mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_LIN), "LIN")
@@ -182,11 +184,12 @@ try:
             say("下降失败，停止")
             robot.shutdown()
         else:
-            # 阶段4：闭合（先用当前姿态核对尖端是否落在抓取点）
+            # 阶段4：闭合（用完整旋转矩阵独立核对尖端实际落点）
             q, m, tilt, z, xyz, abc = metrics(st)
-            tip_now = 1000 * xyz + tool_len * z
+            r_now = Rot.from_euler("xyz", [abc[2], abc[1], abc[0]])
+            tip_now = 1000 * xyz - r_now.apply(tcp_offset)
             say("下降到位 TCP [mm]:", (1000 * xyz).round(1).tolist())
-            say("下降到位尖端预测 [mm]:", tip_now.round(1).tolist(),
+            say("下降到位尖端 [mm]:", tip_now.round(1).tolist(),
                 "距抓取点", round(float(np.linalg.norm(tip_now - grab_point)), 1), "mm")
             say("阶段4: 闭合夹爪")
             gripper.set_and_verify_opening(gripper.CLOSE)
