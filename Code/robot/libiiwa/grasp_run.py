@@ -147,6 +147,27 @@ def wait_until(robot, target_m, abc, timeout_s):
     raise RuntimeError(f"{timeout_s:.0f} 秒内未确认到位，流程终止")
 
 
+FAILURE_CLASSES = ("感知", "标定定位", "运动", "夹持", "掉落放置", "通信")
+
+
+class FailureAbort(RuntimeError):
+    """中止且失败类别可由代码自身判定的异常（例如开度变化证实的滑脱）。"""
+
+    def __init__(self, message, failure_class):
+        if failure_class not in FAILURE_CLASSES:
+            raise ValueError(f"unknown failure class: {failure_class}")
+        super().__init__(message)
+        self.failure_class = failure_class
+
+
+def failure_class(error):
+    """把执行异常落到六类之一。显式类别优先，其余按现场归因约定兜底。"""
+    explicit = getattr(error, "failure_class", None)
+    if explicit in FAILURE_CLASSES:
+        return explicit
+    return "夹持" if "夹爪" in str(error) else "运动"
+
+
 def execute_plan(robot, steps, execute, tool_index=0, readback=None):
     """Return (completed, note). readback is filled in place so a mid-run failure keeps
     whatever was already measured — that is what makes failure attribution possible."""
@@ -248,7 +269,10 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
             notes.append(f"抬升后开度={after}%")
             if abs(after - held) > SETTLE_TOLERANCE:
                 readback["slip"] = True
-                print(f"警告：开度由 {held}% 变为 {after}%，可能滑脱")
+                message = (f"抬升后开度由 {held}% 变为 {after}%"
+                           f"（变化 > {SETTLE_TOLERANCE}%），判定滑脱")
+                print(f"警告：{message}，中止后续转移")
+                raise FailureAbort(message + "，记掉落放置", "掉落放置")
     print(f"序列完成，夹爪开度 {opening_percent()}%")
     return True, " ".join(notes)
 
@@ -320,11 +344,11 @@ def main():
         robot._communication.set_timeout(2.5)
         completed, readback_note = execute_plan(robot, steps, args.execute, args.tool, readback)
     except Exception as error:
-        print(f"执行中止：{error}，失败类别需现场复核后填写")
+        category = failure_class(error)
+        print(f"执行中止：{error}（失败类别记为 {category}；现场目视不符请更正 CSV）")
         if args.log:
             log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
-                        monotonic() - started, False,
-                        "夹持" if "夹爪" in str(error) else "运动", args.note)
+                        monotonic() - started, False, category, args.note)
         raise
     finally:
         robot.shutdown()
