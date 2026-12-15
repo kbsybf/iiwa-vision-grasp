@@ -34,6 +34,9 @@ INITIALIZE = bytes.fromhex("FF FE FD FC 01 08 02 01 00 00 00 00 00 FB")
 # 2026-12-08 实机首跑：推断帧下发后 5 s 窗口内状态位没变，程序报"帧可能不对"；
 # 随后复查状态已是 1。即帧是对的，是窗口短。20 s 是量级估计，实测延迟未量化。
 STATUS_TIMEOUT_S = 20.0
+# 2026-12-15 实机：状态位变 1 后立刻下发 CLOSE，动作帧无回包（超时）；隔几秒重试
+# 则闭合到 0%。夹爪初始化后需要一段稳定时间才接受动作，这里在成功后等待。
+SETTLE_S = 2.0
 
 
 def query_status():
@@ -57,8 +60,13 @@ def wait_until_initialized(timeout_s=STATUS_TIMEOUT_S):
     return False
 
 
-def initialize():
-    """返回 (是否成功, 说明)。已初始化时不重复下发命令。"""
+def initialize(settle_s=None):
+    """返回 (是否成功, 说明)。已初始化时不重复下发命令。
+
+    settle_s 是状态位变 1 后的稳定等待；None 取 SETTLE_S，测试可传 0 跳过。
+    """
+    duration = SETTLE_S if settle_s is None else settle_s
+
     if query_status():
         return True, "夹爪已处于初始化状态，未发送命令"
 
@@ -67,13 +75,17 @@ def initialize():
         raise RuntimeError(f"初始化命令应答不匹配 {reply.hex(' ')}，请在现场检查")
 
     if wait_until_initialized(STATUS_TIMEOUT_S):
-        return True, "初始化成功，状态位已变为 1"
+        if duration > 0:
+            sleep(duration)
+        return True, f"初始化成功，状态位已变为 1，稳定等待 {duration:g} s"
 
     # 窗口是诊断阈值，不是判定真值：2026-12-08 实机首跑没赶上 5 s 窗口，
     # 复查时状态位已变 1。到期后再直读一次，避免把"生效慢"报成"帧错"——
     # 后者会把人引去改一个正确的帧。
     if query_status():
-        return True, f"初始化成功，但状态位生效超过 {STATUS_TIMEOUT_S:g} s（窗口偏短，不影响结果）"
+        if duration > 0:
+            sleep(duration)
+        return True, f"初始化成功，但状态位生效超过 {STATUS_TIMEOUT_S:g} s（窗口偏短，不影响结果），稳定等待 {duration:g} s"
     raise RuntimeError(
         "初始化命令已被确认，状态位始终为 0。先跑 gripper_init.py --dry-run 复查状态；"
         "确实是 0 才怀疑推断的命令帧，请查夹爪手册"
