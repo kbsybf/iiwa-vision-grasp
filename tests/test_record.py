@@ -126,6 +126,41 @@ class BuildRecordTests(unittest.TestCase):
         self.assertEqual(result["source"], "recorded")
         self.assertEqual(result["grasp"]["reason"], "no_extrinsics")  # 闸门照常生效
 
+    def test_sub_millimetre_raw_units_are_scaled_once(self):
+        # 0.1 mm 码值：7000→700 mm。record 存 mm 后 depth_scale_mm 必须是 1.0，
+        # 否则 replay 再乘 0.1，桌面缩到 70 mm，回放停在 empty。
+        meta = dict(self.metadata, depth_scale_mm=0.1)
+        bg, cur = synthetic_desk()
+        raw_bg = (bg.astype(np.float32) * 10).astype(np.uint16)
+        raw_cur = (cur.astype(np.float32) * 10).astype(np.uint16)
+        bg_path, cur_path = self.dir / "bg.npz", self.dir / "cur.npz"
+        write_raw(bg_path, raw_bg, meta)
+        write_raw(cur_path, raw_cur, meta)
+        built = record.build_record(bg_path, cur_path, self.dir / "out", frame_id="submm")
+        self.assertEqual(built["depth_scale_mm"], 1.0)
+        self.assertAlmostEqual(built["_camera"]["source_depth_scale_mm"], 0.1)
+        with np.load(self.dir / "out" / built["frames_npz"]) as frames:
+            self.assertAlmostEqual(float(np.median(frames["background_mm"])), 700.0)
+            result = replay(frames["background_mm"], frames["current_mm"], built)
+        self.assertEqual(result["status"], "candidate")
+        self.assertEqual(result["grasp"]["reason"], "no_extrinsics")
+
+    def test_explicit_scale_override_also_scales_once(self):
+        meta = dict(self.metadata, depth_scale_mm=1.0)
+        bg, cur = synthetic_desk()
+        raw_bg = (bg.astype(np.float32) * 10).astype(np.uint16)
+        raw_cur = (cur.astype(np.float32) * 10).astype(np.uint16)
+        bg_path, cur_path = self.dir / "bg.npz", self.dir / "cur.npz"
+        write_raw(bg_path, raw_bg, meta)
+        write_raw(cur_path, raw_cur, meta)
+        built = record.build_record(bg_path, cur_path, self.dir / "out", frame_id="override",
+                                    depth_scale=0.1)
+        self.assertEqual(built["depth_scale_mm"], 1.0)
+        self.assertAlmostEqual(built["_camera"]["source_depth_scale_mm"], 0.1)
+        with np.load(self.dir / "out" / built["frames_npz"]) as frames:
+            result = replay(frames["background_mm"], frames["current_mm"], built)
+        self.assertEqual(result["status"], "candidate")
+
     def test_record_carries_shifted_intrinsics_after_crop(self):
         built = self.build(roi=(5, 3, 71, 57))
         self.assertEqual(built["intrinsics"], [150.0, 150.0, 35.0, 29.0])

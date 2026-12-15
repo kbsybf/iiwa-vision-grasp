@@ -123,18 +123,21 @@ def build_record(background_path, current_path, out_dir, roi=None, thresholds=No
                         background_mm=background.astype(np.float32),
                         current_mm=current.astype(np.float32))
 
+    # frames_npz 里存的已经是毫米，pipeline 的 depth_scale_mm 必须为 1.0；写原始换算系数
+    # 会让 candidate() 再乘一次（0.1 mm 码值时全图缩 10 倍，阈值却还是毫米字面值）。
     record = {
         "source": "recorded",
         "frame_id": frame_id or Path(current_path).stem,
         "frames_npz": frames_name,
         "intrinsics": intrinsics_for(bg_meta, x0, y0),
-        "depth_scale_mm": actual_scale,
+        "depth_scale_mm": 1.0,
         "thresholds": dict(thresholds or DEFAULT_THRESHOLDS),
         "_camera": {"model": bg_meta.get("camera"), "serial": bg_meta.get("serial"),
                     "raw_size": [cur_meta.get("width"), cur_meta.get("height")],
                     "roi": list(roi) if roi else None,
-                    "crop_offset_px": [x0, y0]},
-        "_thresholds_note": "示例值，未按本场景整定；roi 裁剪后主点已减去 [x0, y0]",
+                    "crop_offset_px": [x0, y0],
+                    "source_depth_scale_mm": actual_scale},
+        "_thresholds_note": "示例值，未按本场景整定；roi 裁剪后主点已减去 [x0, y0]；frames_npz 已换算为毫米，depth_scale_mm=1.0",
     }
     (out_dir / f"{record['frame_id']}.json").write_text(
         json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")

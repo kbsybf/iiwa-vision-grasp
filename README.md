@@ -292,6 +292,7 @@ py -3.12 -m venv .venv
   "frame_id": "block-001",
   "frames_npz": "block-001.npz",
   "intrinsics": [600, 600, 320, 240],
+  "depth_scale_mm": 1.0,
   "thresholds": {
     "plane_tol_mm": 3, "min_height_mm": 12, "min_delta_mm": 10,
     "max_std_mm": 5, "min_clearance_px": 4, "min_area_px": 80
@@ -299,7 +300,7 @@ py -3.12 -m venv .venv
 }
 ```
 
-`intrinsics` 顺序 fx、fy、cx、cy。裁过图就要把主点减去裁剪偏移。阈值按空桌波动、目标最低高度、工作距离三者定，别照抄。
+`intrinsics` 顺序 fx、fy、cx、cy。裁过图就要把主点减去裁剪偏移。阈值按空桌波动、目标最低高度、工作距离三者定，别照抄。`perception.record` 写出的 `background_mm` / `current_mm` 已经换算成毫米，所以 `depth_scale_mm` 固定为 `1.0`（原始换算系数留在 `_camera.source_depth_scale_mm`）；若再填原始系数，回放会二次缩放。
 
 ### 实机
 
