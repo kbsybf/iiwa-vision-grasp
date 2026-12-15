@@ -130,6 +130,9 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── pose.py              位姿合成、欧拉角、矩阵校验
 │   ├── sequence.py          六步动作序列与节拍估算
 │   ├── calibration.py       独立点毫米误差与验收判定
+│   ├── tcp_four_point.py    工具 TCP 四点法解算（12-15 实测）
+│   ├── board_pose.py        棋盘格在相机系的位姿（手眼采集）
+│   ├── handeye_session.py   手眼采集会话：追加/覆盖检查/生成输入
 │   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查
 ├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
 │   ├── read_iiwa.py         读关节角与法兰位姿
@@ -139,6 +142,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
 ├── tests/                   6 个文件 43 个用例，全部离线
 ├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
+├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
 ```
@@ -225,6 +229,31 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 ```
 
 只解位置，不解绕 Z 的安装角（ABC）：四点法对这个角不可观，`R=I` 假定两指张开方向沿 Tcp1 的 Y；实际安装有偏角时用 `yaw_deg` 吸收。**四点法结果只填 PC 侧 `T_grasp_tcp`，柜内 `Tcp1` 保持与法兰根重合**，两边都填会重复补偿一个杆长。
+
+### grasp/board_pose.py 与 grasp/handeye_session.py — 手眼标定采集（D3–D5）
+
+出厂内参冻结在 `examples/camera_fm851_e2.json`（FM851-E2，`1280×960`，`fx=fy=1101.37, cx=640.51, cy=485.00`，`depth_scale_mm=1.0`，畸变按 0 处理）。**12-15 决定直接使用出厂内参，不做棋盘格自标核对**；分辨率必须锁定 `1280×960`，切到 `640×480` 必须换那一套内参。
+
+| 模块 | 作用 |
+| --- | --- |
+| `grasp.board_pose` | 从一张 1280×960 棋盘格图测 `T_camera_target`：图像尺寸必须等于内参分辨率；角点未检出不兜底；板心解到相机后方或重投影 RMS > 2 px 拒绝。输出 4×4 矩阵、`reprojection_rms_px` 与所用棋盘规格 |
+| `grasp.handeye_session` | 采集会话：`--add` 把 `board_pose --out` 的 JSON 和 `read_iiwa` 的 `X,Y,Z,A,B,C` 追加成一条（自动转 `T_world_tcp`）；默认输出进度、旋转覆盖、重投影告警与 `ready`；`--write-handeye` 生成 `grasp.handeye --input` 输入；`--solve` 直接解 |
+
+现场采集（建议 12–20 组、至少 6 组；需 ≥3 个不平行旋转轴，单轴相对转角 20–30°）：
+
+```
+.venv/Scripts/python -m grasp.board_pose --image calib\p01.png --cols 9 --rows 6 --square-mm 20 --out calib\p01_target.json
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --add p01 --tcp "50.4,341.2,543.7,94.68,30.04,109.73" --target-file calib\p01_target.json
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json                # 进度与旋转覆盖检查
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --solve        # 解 T_world_camera
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --write-handeye calib\handeye_input.json
+.venv/Scripts/python -m grasp.handeye --input calib\handeye_input.json --out calib\handeye_report.json
+```
+
+- 棋盘格刚性固定在夹爪/工具上；整场板面朝向相机不要倒置（对称棋盘倒置会被从对角起排，表现为一条坏位姿）。方格边长按**实测**填，填错只等比缩放平移、不会报错。
+- `--tcp` 用 `read_iiwa` 的 Tcp1 读数（柜内工具数据为 0，即法兰位姿）；不要把 `T_grasp_tcp` 混进手眼输入，板子在 TCP 系的固定偏置由 `T_gripper_target` 一起解出。
+- 彩色图若未与深度图配准，用 `--intrinsics` / `--distortion` 覆盖为彩色内参；直接套深度内参会把板位姿系统带偏。
+- 解出的 `T_world_camera` 填进 `examples/demo_config.json`，再用 `grasp.calibration` 拿独立点复核 `<20 mm`。
 
 ### grasp/sequence.py — 动作序列
 
@@ -404,6 +433,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 7. **深度缺失**。先看 `roi_invalid_depth_ratio`，再决定是否要中值滤波、空洞填补或 RGB 掩膜兜底。可靠 Z 缺失时应拒抓该候选。
 8. **手眼退化**。只平移会让 AX=XB 退化；位姿需覆盖至少 3 个不平行旋转轴，单轴转 20–30°，20–30 组多样位姿优于 30 组近重复姿态。
 9. **木块斜放打滑**。夹爪没有自动对齐朝向，`yaw_deg` 目前手填。木块长宽比大时这个误差直接变成滑脱，务必先手动量角。
+10. **内参直接使用出厂值（12-15 决定）**。`examples/camera_fm851_e2.json` 里的 `1280×960` 内参来自 SDK 出厂读数，没有棋盘格自标核对；畸变系数未读出、按 0 处理。手眼与感知必须锁死 `1280×960`；若彩色图与深度图未配准，棋盘格位姿要改用彩色内参。外参精度最终由 `grasp.calibration` 的独立点误差验收兜底。
 
 ---
 
