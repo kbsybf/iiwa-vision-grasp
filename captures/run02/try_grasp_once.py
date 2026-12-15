@@ -96,8 +96,24 @@ def move_axis_series(robot, start_mm, goal_mm, abc, step_mm, label):
 try:
     say("=== 尝试一次完整抓取（不成功没关系）===")
     tj = json.loads((HERE / "target.json").read_text(encoding="utf-8"))
-    grab = np.asarray(tj["grasp"]["xyz_mm"], dtype=float)
-    say("抓取点 XYZ [mm]:", grab.round(1).tolist())
+    grab = np.asarray(tj["grasp"]["xyz_mm"], dtype=float)   # 旧值：垂直姿态、grasp_depth=0 的 TCP 目标
+    cfg_path = HERE.parent.parent / "examples" / "demo_config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    depth_mm = float(cfg["grasp_depth_mm"])
+    # 工具长度 L = TCP 到夹爪尖端的距离（T_grasp_tcp 平移的模）
+    t_grasp_tcp = np.asarray(cfg["T_grasp_tcp"], dtype=float)
+    tool_len = float(np.linalg.norm(t_grasp_tcp[:3, 3]))
+    # 按 pose.tcp_target 的公式重建抓取点：
+    #   T_world_tcp = T_world_grasp(surface, Z下) @ translate([0,0,depth]) @ T_grasp_tcp
+    # 垂直抓取系 Z 朝 World -Z，故 T_grasp_tcp 的 (tx,ty,tz=-L) 在 World 变成 (tx,ty,+L)；
+    # depth 沿抓取系 Z(朝下)再压 depth。合成 P = surface + (tx,ty,-depth) + (0,0,L)。
+    surface = np.asarray(tj["world_surface_mm"], dtype=float)
+    tx, ty, tz = t_grasp_tcp[:3, 3]
+    grab_point = surface + np.array([tx, ty, -depth_mm]) + np.array([0.0, 0.0, tool_len])
+    say("抓取点 XYZ [mm]:", grab.round(1).tolist(), "(旧: depth=0 垂直)")
+    say("物块表面 [mm]:", surface.round(1).tolist())
+    say("下压后抓取点 P [mm]:", grab_point.round(1).tolist(),
+        f"(depth={depth_mm}, TCP平移={[round(tx,1),round(ty,1),round(tz,1)]})")
 
     say("等待 smartPAD 启动 LibIiwa，监听", PC_IP, PC_PORT)
     robot = LibIiwa(ip=PC_IP, port=PC_PORT, double_precision=DOUBLE_PRECISION)
@@ -141,25 +157,37 @@ try:
     gripper.set_and_verify_opening(gripper.OPEN)
     say("夹爪开度 0 ->", gripper.opening_percent(), "% (was", before, ")")
 
-    # 阶段2：XY 到物块上方，Z 保持
+    # 姿态补偿：夹爪尖端 = TCP + L×z(z为工具Z世界方向，朝下)。
+    # 要让尖端落在抓取点 P，TCP 目标 = P - L×z。z 用复位后的实时值。
+    tcp_goal = grab_point - tool_len * z
+    tip_predict = 1000 * xyz + tool_len * z   # 当前姿态下尖端会在哪（核对用）
+    say("复位后工具Z方向:", z.round(3).tolist(), f"tilt={tilt:.1f}deg")
+    say("补偿后 TCP 目标 [mm]:", tcp_goal.round(1).tolist())
+    say("补偿量 [mm]:", (tcp_goal - grab).round(1).tolist(), "(相对旧垂直目标)")
+    say("安全闸门: 当前姿态下尖端预测落点", tip_predict.round(1).tolist(), "(仅供核对)")
+
+    # 阶段2：XY 到补偿目标上方，Z 保持
     mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_LIN), "LIN")
     mz.require_accepted(robot.set_desired_cartesian_velocity(0.005), "速度 5mm/s")
     current_mm = 1000 * xyz
-    approach = np.array([grab[0], grab[1], current_mm[2]])
+    approach = np.array([tcp_goal[0], tcp_goal[1], current_mm[2]])
     ok, st, cur_mm = move_axis_series(robot, current_mm, approach, abc, XY_STEP_MM, "XY对位")
     if not ok:
         say("XY 对位失败，停止")
         robot.shutdown()
     else:
-        # 阶段3：下降
-        ok, st, cur_mm = move_axis_series(robot, cur_mm, grab, abc, Z_STEP_MM, "下降")
+        # 阶段3：下降到补偿后的 TCP 目标
+        ok, st, cur_mm = move_axis_series(robot, cur_mm, tcp_goal, abc, Z_STEP_MM, "下降")
         if not ok:
             say("下降失败，停止")
             robot.shutdown()
         else:
-            # 阶段4：闭合
+            # 阶段4：闭合（先用当前姿态核对尖端是否落在抓取点）
             q, m, tilt, z, xyz, abc = metrics(st)
-            say("下降到位 XYZ [mm]:", (1000 * xyz).round(1).tolist())
+            tip_now = 1000 * xyz + tool_len * z
+            say("下降到位 TCP [mm]:", (1000 * xyz).round(1).tolist())
+            say("下降到位尖端预测 [mm]:", tip_now.round(1).tolist(),
+                "距抓取点", round(float(np.linalg.norm(tip_now - grab_point)), 1), "mm")
             say("阶段4: 闭合夹爪")
             gripper.set_and_verify_opening(gripper.CLOSE)
             say("闭合后开度:", gripper.opening_percent(), "%")

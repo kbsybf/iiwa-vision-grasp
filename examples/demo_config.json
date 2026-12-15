@@ -17,7 +17,7 @@
     [0.0, 0.0, 0.0, 1.0]
   ],
   "yaw_deg": 0.0,
-  "grasp_depth_mm": 0.0,
+  "grasp_depth_mm": 20.0,
   "_place_mm": "固定放置位，World 坐标 mm；留 null 只生成到抬升为止的序列",
   "place_mm": null,
   "plan": {
