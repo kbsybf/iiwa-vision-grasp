@@ -118,5 +118,48 @@ class DepthScaleTests(unittest.TestCase):
         self.assertAlmostEqual(r["camera_mm"][2], 6500.0, places=6)
 
 
+class RoiTests(unittest.TestCase):
+    """侧视相机只在局部有工作台面：ROI 裁切后光线、坐标、检测必须一致。"""
+
+    def test_roi_shifts_uv_back_to_full_image(self):
+        bg, z = demo()
+        no_roi = replay(bg, z, DEMO_CONFIG)
+        with_roi = replay(bg, z, dict(DEMO_CONFIG, roi_xywh=[0, 0, bg.shape[1], bg.shape[0]]))
+        self.assertEqual(with_roi["status"], "candidate")
+        self.assertEqual(with_roi["uv_px"], no_roi["uv_px"])
+        np.testing.assert_allclose(with_roi["camera_mm"], no_roi["camera_mm"])
+
+    def test_roi_with_offset_finds_shifted_target(self):
+        bg, z = demo()
+        # 把目标平移到 (20, 10)，ROI 也跟着平移，结果应与全图检测一致（坐标加回偏移）。
+        bg2 = np.full((85, 101), 700.0)
+        z2 = bg2.copy()
+        body = ((np.indices(z2.shape)[1] - 60) / 13) ** 2 + ((np.indices(z2.shape)[0] - 42) / 16) ** 2 <= 1
+        z2[body] = 650
+        full = replay(bg2, z2, dict(DEMO_CONFIG, intrinsics=[150, 150, 40, 32]))
+        cropped = replay(bg2, z2, dict(DEMO_CONFIG, intrinsics=[150, 150, 40, 32],
+                                       roi_xywh=[20, 10, 81, 65]))
+        self.assertEqual(cropped["status"], "candidate")
+        self.assertEqual(cropped["uv_px"], full["uv_px"])
+        np.testing.assert_allclose(cropped["camera_mm"], full["camera_mm"])
+
+    def test_roi_excludes_irrelevant_background(self):
+        # 全图因背景太乱拟合不出桌面，但 ROI 里的局部桌面可以。
+        bg = np.full((100, 120), 700.0)
+        bg[:60, :] = np.linspace(3000, 7000, 120)  # 上半部是机械臂/墙，深度乱
+        z = bg.copy()
+        z[75:85, 75:95] = 650.0  # 目标够大，满足 min_area_px
+        result = replay(bg, z, DEMO_CONFIG)
+        self.assertEqual(result["reason"], "table_fit")
+        roi = replay(bg, z, dict(DEMO_CONFIG, roi_xywh=[60, 65, 50, 30]))
+        self.assertEqual(roi["status"], "candidate")
+
+    def test_invalid_roi_is_rejected(self):
+        bg, z = demo()
+        for bad in ([0, 0, 4, 50], [-1, 0, 50, 50], [0, 0, 1000, 1000], [0, 0, 50, -10]):
+            with self.assertRaises(ValueError):
+                replay(bg, z, dict(DEMO_CONFIG, roi_xywh=bad))
+
+
 if __name__ == "__main__":
     unittest.main()

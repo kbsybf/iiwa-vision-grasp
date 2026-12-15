@@ -1,0 +1,14 @@
+=== 两步摆位（PTP 转姿态 + LIN 平移）===
+第一步 PTP：原地转姿态到 [0.0, -0.0, 180.0] deg
+第二步 LIN：保持姿态平移到 XYZ [mm] [-211.02, 465.52, 384.91]
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+起点 XYZ [mm]: [-330.6400146484375, 416.30999755859375, 551.4500122070312] 错误码: Error.NO_ERROR
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\pose_ptp.py", line 68, in <module>
+    move_to(robot, start, abc, MotionType.MOTION_TYPE_PTP, "PTP 原地转姿态", timeout_s=90)
+  File "D:\iiwa-vision-grasp\captures\run02\pose_ptp.py", line 33, in move_to
+    state = mz.checked_state(robot)
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\move_z_close_libiiwa.py", line 22, in checked_state
+    raise RuntimeError(f"机械臂状态异常 {state['last_error']}")
+RuntimeError: 机械臂状态异常 Error.ASYNCHRONOUS_MOTION_ERROR

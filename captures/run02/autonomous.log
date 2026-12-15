@@ -1,0 +1,15 @@
+=== 自主抓取（替代姿态 [0,180,0]）===
+视觉抓取 TCP [mm]: [-211.02, 465.52, 334.91] (Z 未验证)
+替代姿态 [deg]: [0.0, 180.0, 0.0]
+注意：先验证姿态可达与序列可执行，抓取点 Z 待现场确认后再修正
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+起点 XYZ [mm]: [-330.6099853515625, 416.32000732421875, 571.4400024414062]
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\autonomous_grasp.py", line 82, in <module>
+    move_to(robot, current, np.asarray(ALT_ABC), MotionType.MOTION_TYPE_PTP,
+  File "D:\iiwa-vision-grasp\captures\run02\autonomous_grasp.py", line 41, in move_to
+    state = mz.checked_state(robot)
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\move_z_close_libiiwa.py", line 22, in checked_state
+    raise RuntimeError(f"机械臂状态异常 {state['last_error']}")
+RuntimeError: 机械臂状态异常 Error.ASYNCHRONOUS_MOTION_ERROR

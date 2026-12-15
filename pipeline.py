@@ -56,7 +56,7 @@ def replay(bg, current, config):
                 "source": source, "frame_id": config.get("frame_id"),
                 "grasp": {"status": "blocked", "reason": reason}}
     result = candidate(bg, current, config["intrinsics"], config["thresholds"],
-                       config["depth_scale_mm"])
+                       config["depth_scale_mm"], config.get("roi_xywh"))
     result["source"] = source
     result["frame_id"] = config["frame_id"]
     return _grasp(result, config)

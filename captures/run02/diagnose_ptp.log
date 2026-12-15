@@ -1,0 +1,9 @@
+连接
+刚连接: error=Error.NO_ERROR
+set_motion_type(LIN): True
+LIN 后: error=Error.NO_ERROR
+set_motion_type(PTP): True
+PTP 后: error=Error.NO_ERROR
+PTP 后 1s: error=Error.NO_ERROR
+set_motion_type(LIN) 再切回: True
+切回 LIN 后: error=Error.NO_ERROR

@@ -1,0 +1,198 @@
+{
+  "status": "candidate",
+  "uv_px": [
+    503,
+    139
+  ],
+  "camera_mm": [
+    -155.5675749294061,
+    -391.4361204681443,
+    1246.0
+  ],
+  "clearance_px": 16.0,
+  "depth_std_mm": 0.27129319890207737,
+  "surface_height_mm": 44.053760671343696,
+  "mask_px": 2166,
+  "roi_invalid_depth_ratio": 0.1916,
+  "roi_xywh": [
+    483,
+    113,
+    50,
+    57
+  ],
+  "source": "recorded",
+  "frame_id": "run02-20261215_190006",
+  "world_surface_mm": [
+    -211.59520623355513,
+    462.52516113229217,
+    34.456593328815984
+  ],
+  "grasp": {
+    "status": "ok",
+    "T_world_tcp": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        -211.01870623355512
+      ],
+      [
+        0.0,
+        -1.0,
+        -1.2246467991473532e-16,
+        465.5238611322922
+      ],
+      [
+        0.0,
+        1.2246467991473532e-16,
+        -1.0,
+        234.90599332881598
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "xyz_mm": [
+      -211.01870623355512,
+      465.5238611322922,
+      234.90599332881598
+    ],
+    "xyz_m": [
+      -0.21101870623355512,
+      0.4655238611322922,
+      0.23490599332881598
+    ],
+    "abc_rad": [
+      0.0,
+      -0.0,
+      3.141592653589793
+    ]
+  },
+  "plan": {
+    "params": {
+      "pre_grasp_mm": 100.0,
+      "lift_mm": 60.0,
+      "descend_mm_s": 5.0,
+      "transfer_mm_s": 50.0,
+      "close_percent": 0,
+      "open_percent": 100,
+      "transfer_motion": "lin",
+      "gripper_settle_s": 3.0,
+      "perception_s": null
+    },
+    "steps": [
+      {
+        "name": "pre_grasp",
+        "motion": "lin",
+        "target_mm": [
+          -211.01870623355512,
+          465.5238611322922,
+          334.90599332881595
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 50.0,
+        "travel_mm": 0.0,
+        "duration_s": 0.0
+      },
+      {
+        "name": "descend",
+        "motion": "lin",
+        "target_mm": [
+          -211.01870623355512,
+          465.5238611322922,
+          234.90599332881598
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 5.0,
+        "travel_mm": 100.0,
+        "duration_s": 20.0
+      },
+      {
+        "name": "close",
+        "motion": "gripper",
+        "gripper_percent": 0,
+        "travel_mm": 0.0,
+        "duration_s": 3.0
+      },
+      {
+        "name": "lift",
+        "motion": "lin",
+        "target_mm": [
+          -211.01870623355512,
+          465.5238611322922,
+          294.90599332881595
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 5.0,
+        "travel_mm": 60.0,
+        "duration_s": 12.0
+      }
+    ],
+    "travel_mm": 159.99999999999994,
+    "estimated_s": 35.0,
+    "estimated_s_is_lower_bound": true,
+    "budget": {
+      "phases": [
+        {
+          "name": "perceive",
+          "s": null,
+          "basis": "��ʵ��"
+        },
+        {
+          "name": "approach",
+          "s": null,
+          "basis": "��ʵ��"
+        },
+        {
+          "name": "descend",
+          "s": 20.0,
+          "basis": "��������"
+        },
+        {
+          "name": "close",
+          "s": 3.0,
+          "basis": "����"
+        },
+        {
+          "name": "lift",
+          "s": 12.0,
+          "basis": "��������"
+        }
+      ],
+      "known_s": 35.0,
+      "gaps": [
+        "perceive",
+        "approach"
+      ],
+      "scope": "partial��ȱ place_mm��ֻ��̧����",
+      "assumptions": [
+        "�½�/̧��/ת�ƺ�ʱ�ɼ��ξ����� plan �����ٶ����㣬δ��ʵ����ȫ�ٶȺ˶�",
+        "��צ���ϸ��� gripper_settle_s=3 s �ƣ�δʵ��"
+      ]
+    },
+    "cycle_decision": "over",
+    "cycle_target_s": 30.0,
+    "within_cycle_target": false,
+    "complete": false,
+    "warnings": [
+      "����ȱ�ڣ�perception_s δʵ�⣬���Ĳ�����ͼ���֪��ʱ",
+      "����ȱ�ڣ�δ�� from_pose_mm�����Ĳ�����ͼλ�˵� pre_grasp �Ŀ��г�",
+      "������֪��λ�ϼ� 35.0 s �ѳ� 30 s ���մ��ڣ�δ����perceive��approach��"
+    ]
+  }
+}

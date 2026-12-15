@@ -1,0 +1,110 @@
+{
+  "_note": "用 --config 覆盖 pipeline.py --demo 的默认配置。三处 null 必须换成实测值，否则链路停在对应的检查点。",
+  "model": "FM851-E2",
+  "serial": "207000120550",
+  "resolution": [
+    1280,
+    960
+  ],
+  "intrinsics": [
+    1101.37,
+    1101.37,
+    640.51,
+    485.0
+  ],
+  "distortion": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "depth_scale_mm": 1.0,
+  "_intrinsics_source": "SDK 4.2.42 读出，见 reports/2026-12-14.md 与 reports/2026-12-14-record-entry.md",
+  "_distortion_note": "出厂读数未带畸变系数，这里按 0 处理（深度图针孔模型）。若用彩色图做棋盘格位姿，且彩色图未与深度图配准，必须改用彩色内参并用 --intrinsics/--distortion 覆盖。",
+  "_depth_scale_mm": "相机原始深度值到 mm 的乘数（图漾是 DepthScaleUnit）。SDK 已输出毫米就填 1.0，0.1mm 码值填 0.1；缺这个字段 pipeline 会停在 no_depth_scale",
+  "_T_world_camera": "相机系到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-15 15:xx 按用户授权临时填入 provisional 结果，来源 D:/RobotVison/.../20261215_170426_101178/handeye_result.json，status=provisional_needs_validation、validation=0、robot_executable=false、train max_corner_error=25.45mm（超 20mm 目标）。仅供试识别，不得据此直接下发抓取；补 validation 与独立点验证后必须重填。",
+  "T_world_camera": [
+    [
+      0.99689852659996,
+      -0.03494653319457519,
+      0.07051288875454023,
+      -158.04851476535418
+    ],
+    [
+      0.054460639327236784,
+      -0.34045081071026095,
+      -0.9386838041911639,
+      1507.3327461890665
+    ],
+    [
+      0.056809914864382166,
+      0.9396126783437985,
+      -0.33749170103677384,
+      831.607375061613
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "_T_grasp_tcp": "D1-D2 工具 TCP 标定结果：抓取系(原点在表面点、Z 沿接近方向朝下)到控制柜 TCP 的 4x4 矩阵。2026-12-15 四点法实测：接触点在 Tcp1 系 p=(-0.576, 2.999, 200.449) mm，R=I，平移=-p。柜内 Tcp1 须保持与法兰根重合，该偏移只填这里，两边都填会重复补偿。",
+  "T_grasp_tcp": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.5765
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      -2.9987
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      -200.4494
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "yaw_deg": 0.0,
+  "grasp_depth_mm": 0.0,
+  "_place_mm": "固定放置位，World 坐标 mm；留 null 只生成到抬升为止的序列",
+  "place_mm": null,
+  "plan": {
+    "pre_grasp_mm": 100.0,
+    "lift_mm": 60.0,
+    "descend_mm_s": 5.0,
+    "transfer_mm_s": 50.0,
+    "close_percent": 0,
+    "open_percent": 100,
+    "transfer_motion": "lin"
+  },
+  "source": "recorded",
+  "frame_id": "capture-20261215_185011",
+  "frames_npz": "frames.npz",
+  "thresholds": {
+    "plane_tol_mm": 2,
+    "min_height_mm": 10,
+    "min_delta_mm": 8,
+    "max_std_mm": 4,
+    "min_clearance_px": 3,
+    "min_area_px": 40
+  },
+  "roi_xywh": [
+    0,
+    400,
+    200,
+    200
+  ]
+}

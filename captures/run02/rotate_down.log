@@ -1,0 +1,26 @@
+=== 转工具朝下（最小旋转 + 六步插值）===
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+Joints [deg]:   114.58    14.27     7.48   -87.91   150.51   -73.54   -99.80
+Flange XYZ [mm]:   -211.0    465.5    571.3
+Flange |p| [mm]: 766.6
+Flange ABC [deg]:  -130.54    27.02  -177.90
+起点 XYZ [mm]: [-211.0, 465.5, 571.3]
+起点 ABC [deg]: [-130.54, 27.02, -177.9]
+起点 tool-Z: [0.323, 0.321, -0.89]
+当前偏离竖直 27.1 deg
+目标 ABC [deg]: [-131.04, -0.0, -180.0] (转 27.1deg)
+[转姿态 1/6] 目标 ABC [-130.7, 22.5, -178.3] tool-Z [0.27, 0.27, -0.92]
+[转姿态 1/6] 到位
+[转姿态 2/6] 目标 ABC [-130.8, 18.0, -178.7] tool-Z [0.22, 0.22, -0.95]
+[转姿态 2/6] 到位
+[转姿态 3/6] 目标 ABC [-130.9, 13.5, -179.0] tool-Z [0.17, 0.17, -0.97]
+[转姿态 3/6] 到位
+[转姿态 4/6] 目标 ABC [-131.0, 9.0, -179.3] tool-Z [0.11, 0.11, -0.99]
+[转姿态 4/6] 到位
+[转姿态 5/6] 目标 ABC [-131.0, 4.5, -179.7] tool-Z [0.06, 0.06, -1.0]
+[转姿态 5/6] 报错 Error.ASYNCHRONOUS_MOTION_ERROR
+[转姿态 5/6] 失败时余量 [deg]: [59.4, 104.6, 162.5, 35.3, 0.9, 42.4, 65.9]
+ERROR: Traceback (most recent call last):
+  File "d:\iiwa-vision-grasp\captures\run02\rotate_down.py", line 121, in <module>
+    raise RuntimeError(f"转姿态 {i}/{STEPS} 失败: {msg}")
+RuntimeError: 转姿态 5/6 失败: 报错 Error.ASYNCHRONOUS_MOTION_ERROR
