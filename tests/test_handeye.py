@@ -4,11 +4,23 @@ import unittest
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from grasp.handeye import _inverse, _pose, demo, evaluate
+from grasp.handeye import (_inverse, _pose, demo, evaluate, leave_one_out,
+                           rigidity)
 
 
 def _tcp(rotation, translation):
     return _pose(rotation, translation).tolist()
+
+
+def _with_validation(count=15, validation=3, board=True):
+    data, _ = demo(count=count)
+    items = [dict(item) for item in data["poses"]]
+    for item in items[-validation:]:
+        item["split"] = "validation"
+    data = dict(data, poses=items)
+    if board:
+        data["board"] = {"cols": 10, "rows": 7, "square_mm": 20.0}
+    return data
 
 
 class HandEyeSolverTests(unittest.TestCase):
@@ -76,6 +88,88 @@ class HandEyeSolverTests(unittest.TestCase):
             evaluate({"poses": mirrored})
         with self.assertRaises(ValueError):
             evaluate(data, sigma=0)
+
+
+class HandEyeFreezeGateTests(unittest.TestCase):
+    """冻结闸门：闭合、旋转刚性、留一、留出 validation 四项全过才允许写外参。"""
+
+    def test_clean_train_and_validation_is_freezable(self):
+        report = evaluate(_with_validation())
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["poses_train"], 12)
+        self.assertEqual(report["poses_validation"], 3)
+        gate = report["acceptance"]
+        self.assertTrue(gate["freezable"])
+        self.assertEqual(gate["failed"], [])
+        self.assertTrue(gate["rigidity"]["ok"])
+        self.assertLess(gate["rigidity"]["max_deg"], 0.01)
+        self.assertTrue(gate["leave_one_out"]["ok"])
+        self.assertLess(gate["leave_one_out"]["max_mm"], 0.01)
+        self.assertTrue(gate["validation"]["ok"])
+        self.assertGreaterEqual(gate["validation"]["poses"], 3)
+        self.assertIsNotNone(gate["validation"]["max_corner_mm"])
+        self.assertLess(gate["validation"]["max_corner_mm"], 0.01)
+        self.assertEqual(gate["notes"], [])
+
+    def test_missing_validation_blocks_freeze(self):
+        data, _ = demo(count=15)
+        report = evaluate(dict(data, board={"cols": 10, "rows": 7, "square_mm": 20.0}))
+        gate = report["acceptance"]
+        self.assertEqual(report["status"], "ok")
+        self.assertFalse(gate["freezable"])
+        self.assertIn("validation", gate["failed"])
+        self.assertFalse(gate["validation"]["ok"])
+
+    def test_corrupted_validation_pose_blocks_freeze(self):
+        data = _with_validation()
+        bad = data["poses"][-1]
+        matrix = np.asarray(bad["T_camera_target"], dtype=float)
+        matrix[:3, 3] += [30.0, 0.0, 0.0]
+        bad["T_camera_target"] = matrix.tolist()
+        gate = evaluate(data)["acceptance"]
+        self.assertFalse(gate["freezable"])
+        self.assertIn("validation", gate["failed"])
+        self.assertFalse(gate["validation"]["ok"])
+        self.assertGreater(gate["validation"]["max_corner_mm"], 20.0)
+
+    def test_board_micromotion_is_caught_by_rigidity(self):
+        data = _with_validation()
+        moved = data["poses"][0]
+        matrix = np.asarray(moved["T_camera_target"], dtype=float)
+        rotation = Rotation.from_euler("Z", 1.0, degrees=True).as_matrix()
+        matrix[:3, :3] = matrix[:3, :3] @ rotation
+        moved["T_camera_target"] = matrix.tolist()
+        report = evaluate(data)
+        gate = report["acceptance"]
+        self.assertFalse(gate["rigidity"]["ok"])
+        self.assertGreater(gate["rigidity"]["max_deg"], 0.3)
+        self.assertLess(gate["rigidity"]["max_deg"], 1.05)
+        self.assertIn("刚性", gate["failed"])
+        self.assertFalse(gate["freezable"])
+
+    def test_leave_one_out_reports_drift_per_pose(self):
+        data, _ = demo(count=12)
+        from grasp.handeye import load_poses
+        result = leave_one_out(load_poses(data))
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(result["table"]), 12)
+        self.assertLess(result["max_mm"], 0.01)
+        self.assertIn("worst_id", result)
+
+    def test_excluded_and_bad_split_handling(self):
+        data = _with_validation()
+        data["poses"][0]["split"] = "excluded"
+        report = evaluate(data)
+        self.assertEqual(report["poses_train"], 11)
+        self.assertEqual(report["poses_validation"], 3)
+        self.assertEqual(report["poses_total"], 15)
+        bad = _with_validation()
+        bad["poses"][0]["split"] = "test"
+        with self.assertRaisesRegex(ValueError, "split"):
+            evaluate(bad)
+        short = _with_validation(count=8, validation=3)
+        with self.assertRaisesRegex(ValueError, "训练位姿至少"):
+            evaluate(short)
 
 
 if __name__ == "__main__":

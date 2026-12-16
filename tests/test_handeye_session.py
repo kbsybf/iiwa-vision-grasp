@@ -106,6 +106,22 @@ class SolveRoundTripTests(unittest.TestCase):
         self.assertLess(float(np.linalg.norm(error[:3, 3])), 1e-6)
         self.assertLess(float(np.linalg.norm(error[:3, :3] - np.eye(3))), 1e-8)
 
+    def test_to_handeye_keeps_board_split_and_skips_excluded(self):
+        session, _ = demo_session(16)
+        session["source"] = "synthetic"
+        session["board"] = {"cols": 10, "rows": 7, "square_mm": 20.0}
+        for sample in session["samples"][-3:]:
+            sample["split"] = "validation"
+        session["samples"][0]["split"] = "excluded"
+        data = sess.to_handeye(session)
+        self.assertEqual(data["board"], session["board"])
+        self.assertEqual(len(data["poses"]), 15)
+        self.assertEqual(sum(p.get("split") == "validation" for p in data["poses"]), 3)
+        report = handeye.evaluate(data)
+        self.assertEqual(report["poses_train"], 12)
+        self.assertEqual(report["poses_validation"], 3)
+        self.assertTrue(report["acceptance"]["freezable"])
+
 
 class AppendAndCliTests(unittest.TestCase):
     def test_parse_tcp_accepts_comma_or_space(self):

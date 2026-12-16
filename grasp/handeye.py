@@ -35,6 +35,15 @@ MAX_DROP_FRACTION = 0.2
 # span three dimensions instead of lying on one line or one plane.
 MIN_RELATIVE_DEG = 20.0
 MIN_AXIS_SPAN = 0.15
+# Freeze gate for the 12-15 sessions: a fit can be "ok" and still be unusable. The
+# board is held by the gripper, so the angle it turns between two camera views must
+# match the angle the gripper turns (extrinsic-independent rigidity check).
+RIGIDITY_LIMIT_DEG = 0.3
+CLOSURE_MEAN_LIMIT_MM = 5.0
+LOO_LIMIT_MM = 10.0
+VALIDATION_LIMIT_MM = 20.0
+MIN_VALIDATION = 3
+RECOMMENDED_TRAIN = 12
 
 METHODS = {
     "TSAI": cv2.CALIB_HAND_EYE_TSAI,
@@ -123,6 +132,179 @@ def spread(poses):
     return result
 
 
+def _split_poses(data, poses):
+    """Split loaded poses by data['poses'][i].split: train (default) or validation."""
+    items = data["poses"]
+    train, validation = [], []
+    for item, pose in zip(items, poses):
+        split = item.get("split", "train")
+        if split is None:
+            split = "train"
+        if split not in ("train", "validation", "excluded"):
+            raise ValueError(f"pose {pose[0]} split must be train/validation/excluded, got {split!r}")
+        if split == "train":
+            train.append(pose)
+        elif split == "validation":
+            validation.append(pose)
+    if len(train) < MIN_POSES:
+        raise ValueError(f"训练位姿至少 {MIN_POSES} 个，现在只有 {len(train)} 个"
+                         f"（validation {len(validation)} 个不计入求解）")
+    return train, validation
+
+
+def rigidity(poses):
+    """Compare board rotation change with gripper rotation change for every pair.
+
+    For a rigidly mounted board angle(T_ci^T T_cj) == angle(T_gi^T T_gj), independent
+    of the extrinsic. A pair whose angles disagree means the board moved relative to
+    the gripper between the two poses (soft mount, clamp flex, stale readout).
+    """
+    pairs = []
+    for i in range(len(poses)):
+        for j in range(i + 1, len(poses)):
+            a = _angle_deg(poses[i][1][:3, :3].T @ poses[j][1][:3, :3])
+            b = _angle_deg(poses[i][2][:3, :3].T @ poses[j][2][:3, :3])
+            pairs.append((abs(a - b), poses[i][0], poses[j][0]))
+    if not pairs:
+        return {"pairs": 0, "mean_deg": 0.0, "max_deg": 0.0, "worst_pair": None,
+                "limit_deg": RIGIDITY_LIMIT_DEG, "ok": False,
+                "detail": "位姿不足，无法评估刚性"}
+    values = [row[0] for row in pairs]
+    worst = max(pairs, key=lambda row: row[0])
+    maximum = round(float(worst[0]), 3)
+    return {"pairs": len(pairs),
+            "mean_deg": round(float(np.mean(values)), 3),
+            "max_deg": maximum,
+            "worst_pair": [worst[1], worst[2]],
+            "limit_deg": RIGIDITY_LIMIT_DEG,
+            "ok": maximum <= RIGIDITY_LIMIT_DEG}
+
+
+def leave_one_out(poses, method="PARK"):
+    """Re-solve dropping one pose at a time and measure how far the extrinsic moves."""
+    try:
+        full = solve(poses, method)[0]
+    except ValueError as error:
+        return {"ok": False, "error": str(error), "limit_mm": LOO_LIMIT_MM}
+    rows = []
+    for index, pose in enumerate(poses):
+        subset = poses[:index] + poses[index + 1:]
+        if len(subset) < 3:
+            return {"ok": False, "error": "位姿不足 3 个，无法留一", "limit_mm": LOO_LIMIT_MM}
+        try:
+            camera = solve(subset, method)[0]
+        except ValueError as error:
+            return {"ok": False, "error": f"去掉 {pose[0]} 后无解：{error}",
+                    "limit_mm": LOO_LIMIT_MM}
+        delta = _inverse(full) @ camera
+        rows.append({"id": pose[0],
+                     "mm": round(float(np.linalg.norm(delta[:3, 3])), 3),
+                     "deg": round(_angle_deg(delta[:3, :3]), 3)})
+    values = [row["mm"] for row in rows]
+    worst = max(rows, key=lambda row: row["mm"])
+    maximum = round(float(max(values)), 3)
+    return {"table": rows,
+            "mean_mm": round(float(np.mean(values)), 3),
+            "max_mm": maximum,
+            "max_deg": round(float(max(row["deg"] for row in rows)), 3),
+            "worst_id": worst["id"],
+            "limit_mm": LOO_LIMIT_MM,
+            "ok": maximum <= LOO_LIMIT_MM}
+
+
+def _corner_offsets(board):
+    if not isinstance(board, dict):
+        return None
+    cols, rows = board.get("cols"), board.get("rows")
+    square = board.get("square_mm")
+    if not isinstance(cols, int) or isinstance(cols, bool) or cols < 2:
+        return None
+    if not isinstance(rows, int) or isinstance(rows, bool) or rows < 2:
+        return None
+    if isinstance(square, bool) or not isinstance(square, (int, float)) \
+            or not math.isfinite(square) or square <= 0:
+        return None
+    return np.array([[i * float(square), j * float(square), 0.0]
+                     for j in range(rows) for i in range(cols)], dtype=float)
+
+
+def validation_error(poses, camera, board, board_spec=None):
+    """Apply the solved extrinsic to held-out poses that never entered the solve."""
+    if not poses:
+        return {"poses": 0, "max_center_mm": None, "max_deg": None,
+                "max_corner_mm": None, "limit_mm": VALIDATION_LIMIT_MM,
+                "ok": False, "detail": f"没有 validation 位姿（至少 {MIN_VALIDATION} 个）"}
+    corners = _corner_offsets(board_spec)
+    rows = []
+    for name, t_world_tcp, t_camera_target in poses:
+        predicted = _inverse(camera) @ t_world_tcp @ board
+        delta = _inverse(t_camera_target) @ predicted
+        center = float(np.linalg.norm(delta[:3, 3]))
+        corner = None
+        if corners is not None:
+            moved = (corners @ delta[:3, :3].T + delta[:3, 3])
+            corner = float(np.max(np.linalg.norm(moved - corners, axis=1)))
+        rows.append({"id": name,
+                     "center_mm": round(center, 3),
+                     "deg": round(_angle_deg(delta[:3, :3]), 3),
+                     "corner_mm": None if corner is None else round(corner, 3)})
+    center_max = round(float(max(row["center_mm"] for row in rows)), 3)
+    deg_max = round(float(max(row["deg"] for row in rows)), 3)
+    corner_values = [row["corner_mm"] for row in rows if row["corner_mm"] is not None]
+    corner_max = round(float(max(corner_values)), 3) if corner_values else None
+    # Without board dimensions the board-centre error is the conservative stand-in.
+    compared = max(corner_max, center_max) if corner_max is not None else center_max
+    enough = len(rows) >= MIN_VALIDATION
+    ok = enough and compared <= VALIDATION_LIMIT_MM
+    detail = None
+    if not enough:
+        detail = f"validation 仅 {len(rows)} 个，至少 {MIN_VALIDATION} 个"
+    elif not ok:
+        detail = f"validation 最大角点误差 {compared:g} mm > {VALIDATION_LIMIT_MM:g} mm"
+    return {"poses": len(rows), "table": rows,
+            "max_center_mm": center_max, "max_deg": deg_max,
+            "max_corner_mm": corner_max,
+            "limit_mm": VALIDATION_LIMIT_MM, "ok": ok, "detail": detail}
+
+
+def _acceptance(report, train, validation, camera, board, board_spec, method):
+    """Freeze gate: closure + rigidity + leave-one-out + held-out validation."""
+    rest = report["residual"]
+    closure_ok = (rest["mean_mm"] <= CLOSURE_MEAN_LIMIT_MM
+                  and rest["max_mm"] <= FIT_LIMIT_MM)
+    closure = {"mean_mm": rest["mean_mm"], "max_mm": rest["max_mm"],
+               "mean_limit_mm": CLOSURE_MEAN_LIMIT_MM, "max_limit_mm": FIT_LIMIT_MM,
+               "ok": closure_ok}
+    rig = rigidity(train + validation)
+    loo = leave_one_out(
+        [pose for pose in train if pose[0] in set(report["poses_used"])], method)
+    val = validation_error(validation, camera, board, board_spec)
+    failed = []
+    if report["status"] != "ok" or not closure_ok:
+        failed.append("残差")
+    if not rig["ok"]:
+        failed.append("刚性")
+    if not loo["ok"]:
+        failed.append("留一")
+    if not val["ok"]:
+        failed.append("validation")
+    notes = []
+    if len(train) < RECOMMENDED_TRAIN:
+        notes.append(f"训练位姿 {len(train)} 个 < 建议 {RECOMMENDED_TRAIN} 个（不阻断，但 LOO 可信度低）")
+    if val["max_corner_mm"] is None and validation:
+        notes.append("缺棋盘板尺寸 board{cols,rows,square_mm}，validation 只算板心误差")
+    return {"freezable": not failed, "failed": failed, "notes": notes,
+            "closure": closure, "rigidity": rig, "leave_one_out": loo,
+            "validation": val,
+            "limits": {"rigidity_deg": RIGIDITY_LIMIT_DEG,
+                       "closure_mean_mm": CLOSURE_MEAN_LIMIT_MM,
+                       "closure_max_mm": FIT_LIMIT_MM,
+                       "loo_mm": LOO_LIMIT_MM,
+                       "validation_mm": VALIDATION_LIMIT_MM,
+                       "min_validation": MIN_VALIDATION,
+                       "recommended_train": RECOMMENDED_TRAIN}}
+
+
 def solve(poses, method="PARK"):
     """Return (T_world_camera, T_gripper_target) from validated pose tuples."""
     if method not in METHODS:
@@ -164,16 +346,18 @@ def evaluate(data, method="PARK", sigma=3.0):
     if not math.isfinite(sigma) or sigma <= 0:
         raise ValueError("sigma must be positive")
     poses = load_poses(data)
-    coverage = spread(poses)
+    train, validation = _split_poses(data, poses)
+    coverage = spread(train)
     report = {"source": data.get("source", "physical"), "method": method,
-              "poses_total": len(poses), "spread": coverage}
+              "poses_total": len(poses), "poses_train": len(train),
+              "poses_validation": len(validation), "spread": coverage}
     if coverage["degenerate"]:
         report["status"] = "degenerate"
         report["detail"] = "旋转覆盖不足，先补位姿再解；这一组解出来也是错的"
         return report
 
-    used, dropped = list(poses), []
-    budget = max(1, int(len(poses) * MAX_DROP_FRACTION))
+    used, dropped = list(train), []
+    budget = max(1, int(len(train) * MAX_DROP_FRACTION))
     while True:
         camera, board = solve(used, method)
         table = residuals(used, camera, board)
@@ -209,8 +393,11 @@ def evaluate(data, method="PARK", sigma=3.0):
         report["detail"] = ("剔除后闭合残差仍超 " + f"{FIT_LIMIT_MM:g} mm："
                             "更像标定板位姿估计差或深度质量差，不是个别粗差；"
                             "先查板子反光、板子是否夹稳、位姿多样性")
-    report["next"] = ("把 T_world_camera 填进 examples/demo_config.json，"
-                      "再用 python -m grasp.calibration 拿未参与标定的独立点复核 <20 mm")
+    report["next"] = ("先过 acceptance.freezable=true（刚性/留一/validation 全过），"
+                      "再把 T_world_camera 填进 examples/demo_config.json，"
+                      "用 python -m grasp.calibration 拿未参与标定的独立点复核 <20 mm")
+    report["acceptance"] = _acceptance(report, train, validation, camera, board,
+                                       data.get("board"), method)
     return report
 
 

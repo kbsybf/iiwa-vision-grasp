@@ -133,7 +133,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── tcp_four_point.py    工具 TCP 四点法解算（12-15 实测）
 │   ├── board_pose.py        棋盘格在相机系的位姿（手眼采集）
 │   ├── handeye_session.py   手眼采集会话：追加/覆盖检查/生成输入
-│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查
+│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查 + 冻结闸门
 ├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
 │   ├── read_iiwa.py         读关节角与法兰位姿
 │   ├── gripper.py           以太网夹爪协议
@@ -254,6 +254,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 - `--tcp` 用 `read_iiwa` 的 Tcp1 读数（柜内工具数据为 0，即法兰位姿）；不要把 `T_grasp_tcp` 混进手眼输入，板子在 TCP 系的固定偏置由 `T_gripper_target` 一起解出。
 - 彩色图若未与深度图配准，用 `--intrinsics` / `--distortion` 覆盖为彩色内参；直接套深度内参会把板位姿系统带偏。
 - 解出的 `T_world_camera` 填进 `examples/demo_config.json`，再用 `grasp.calibration` 拿独立点复核 `<20 mm`。
+- **冻结闸门 `acceptance`（12-16 新增）**：`grasp.handeye` 报告多出 `acceptance`，四项全过才 `freezable=true`：①闭合残差均值 ≤5 mm 且最大 ≤10 mm（`status=ok`）；②旋转刚性：两两 `||Δangle(板)−Δangle(夹爪)||` 最大 ≤0.3°（与手眼外参无关，专门抓棋盘相对夹爪微动）；③留一法外参平移散布最大 ≤10 mm；④留出验证：样本标 `split:"validation"`（至少 3 个，不参与求解），板心/角点误差 ≤20 mm（给 `board{cols,rows,square_mm}` 才算角点误差，否则只算板心）。`split:"excluded"` 不参与求解也不计入总数。`grasp.handeye_session` 的 `--write-handeye`/`--solve` 会保留 `board` 与 `split`。**validation 不足或任一项不过时，禁止把该 `T_world_camera` 填进配置。**
 
 ### grasp/sequence.py — 动作序列
 

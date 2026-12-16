@@ -129,21 +129,30 @@ def to_handeye(session):
     samples = session.get("samples")
     if not isinstance(samples, list):
         raise ValueError("session 需要 samples 列表")
-    if len(samples) < MIN_POSES:
-        raise ValueError(f"至少需要 {MIN_POSES} 个样本，现在只有 {len(samples)} 个")
+    active = [sample for sample in samples if isinstance(sample, dict)
+              and sample.get("split") != "excluded"]
+    if len(active) < MIN_POSES:
+        raise ValueError(f"至少需要 {MIN_POSES} 个样本，现在只有 {len(active)} 个")
     poses, seen = [], set()
-    for index, sample in enumerate(samples):
+    for index, sample in enumerate(active):
         name, t_world_tcp, t_camera_target = sample_to_pose(sample, index)
         if name in seen:
             raise ValueError(f"样本 id 重复：{name}")
         seen.add(name)
-        poses.append({"id": name, "T_world_tcp": t_world_tcp.tolist(),
-                      "T_camera_target": t_camera_target.tolist()})
+        pose = {"id": name, "T_world_tcp": t_world_tcp.tolist(),
+                "T_camera_target": t_camera_target.tolist()}
+        split = sample.get("split")
+        if split in ("train", "validation"):
+            pose["split"] = split
+        poses.append(pose)
     _reprojection_warnings(samples)
     source = session.get("source", "physical")
     if source not in ("physical", "synthetic"):
         raise ValueError("source must be physical or synthetic")
-    return {"source": source, "poses": poses}
+    data = {"source": source, "poses": poses}
+    if isinstance(session.get("board"), dict):
+        data["board"] = session["board"]
+    return data
 
 
 def append_sample(session_path, sample_id, tcp_text, target):
