@@ -20,6 +20,7 @@ from scipy.spatial.transform import Rotation as R
 sys.path.insert(0, r"d:\iiwa-vision-grasp\Code\robot\libiiwa")
 import move_z_close_libiiwa as mz
 import gripper
+import gripper_init
 from libiiwa import (ControlInterface, ControlMode, ExecutionType,
                      LibIiwa, MotionType)
 from netcfg import PC_IP, PC_PORT, DOUBLE_PRECISION
@@ -60,15 +61,16 @@ def joint_ptp(robot, qt, tag, timeout=30.0):
     return False, s, "超时"
 
 
-def cart_step(robot, target_m, abc, tag, timeout=45.0):
+def cart_step(robot, target_m, abc, tag, timeout=60.0):
     mz.require_accepted(robot.command_cartesian_pose(target_m, abc), f"下发 {tag}")
     deadline = monotonic() + timeout
     while monotonic() < deadline:
         s = robot.get_state(refresh=True)
         if s["last_error"].name != "NO_ERROR":
             return False, s, f"报错 {s['last_error']}"
-        if not s["is_ready_to_move"]:
-            return False, s, "退出就绪"
+        # is_ready=False 但仍在运动(active=True)是减速/收尾态，不是失败，继续等
+        if not s["is_ready_to_move"] and not s["has_active_motion"]:
+            return False, s, "退出就绪且已停止"
         if not s["has_active_motion"] and mz.near_pose(s, target_m, abc):
             return True, s, "到位"
         sleep(0.12)
@@ -88,6 +90,9 @@ def move_axis_series(robot, start_mm, goal_mm, abc, step_mm, label):
         q, m, tilt, z, xyz, _ = metrics(s)
         say(f"[{label} {i}/{n}] {msg} XYZ={xyz.round(1).tolist()} tilt={tilt:.1f} A5余={m[4]:.1f}")
         if not ok:
+            say(f"[{label} {i}/{n}] 失败详情: error={s['last_error']} ready={s['is_ready_to_move']} "
+                f"active={s['has_active_motion']} condition={s['has_fired_condition']} "
+                f"关节全余量={[round(x,1) for x in m]}")
             return False, s, xyz
         cur = 1000 * xyz
     return True, s, cur
@@ -127,26 +132,43 @@ try:
     mz.require_accepted(robot.set_control_mode(ControlMode.CONTROL_MODE_POSITION), "位置控制")
     mz.require_accepted(robot.set_execution_type(ExecutionType.EXECUTION_TYPE_ASYNCHRONOUS), "异步执行")
 
-    # 阶段0：关节 PTP 复位构型（A5 恢复余量，A3 回已验证值）
-    say("阶段0: 关节 PTP 复位 A5=150 A3=7.5（恢复余量）")
+    # 阶段0：完整 7 轴复位到已知安全构型（昨晚 XY 7/7 成功的构型）。
+    # 只复位 A3/A5 会让 A4 等轴保持不确定的起点值，下降途中可能顶限（已实测 A4 余量 17→1.5° 报错）。
+    # 固定全部 7 轴，消除起点姿态波动；该构型最小余量 19.8°(A5)，A4 余 34.6°，全部安全。
+    SAFE_JOINTS_DEG = np.array([125.91, 16.28, 7.48, -85.36, 150.25, -79.18, -90.0])
+    say("阶段0: 关节 PTP 完整复位到安全构型", SAFE_JOINTS_DEG.tolist())
     mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_PTP), "PTP")
     mz.require_accepted(robot.set_desired_joint_velocity_rel(0.05), "关节速度 5%")
-    qt = np.asarray(st["joint_position"], dtype=float).copy()
-    qt[2] = np.radians(7.5)
-    qt[4] = np.radians(150.0)
-    ok, st, msg = joint_ptp(robot, qt, "复位 A3/A5")
+    qt = np.radians(SAFE_JOINTS_DEG)
+    ok, st, msg = joint_ptp(robot, qt, "完整复位 7 轴")
     say("阶段0:", msg)
     if not ok:
         raise RuntimeError(f"复位失败: {msg}")
     q, m, tilt, z, xyz, abc = metrics(st)
-    say("复位后 XYZ [mm]:", (1000 * xyz).round(1).tolist(), "tilt", round(tilt, 1),
-        "A5余", round(m[4], 1))
+    say("复位后 XYZ [mm]:", (1000 * xyz).round(1).tolist(), "tilt", round(tilt, 1))
+    say("复位后关节 [deg]:", q.round(1).tolist(), "全余量", [round(x, 1) for x in m])
+    if min(m) < 10.0:
+        raise RuntimeError(f"复位后仍有轴余量不足 {min(m):.1f}deg")
 
-    # 阶段1：张开夹爪
-    say("阶段1: 张开夹爪")
+    # 阶段1：确保夹爪已初始化（状态位0时只回ACK不执行动作，必须先初始化+稳定）
+    say("阶段1: 检查夹爪初始化状态")
+    if not gripper_init.query_status():
+        say("夹爪未初始化，下发初始化帧")
+        ok_g, msg_g = gripper_init.initialize()
+        say("夹爪初始化:", ok_g, msg_g)
+        if not ok_g:
+            raise RuntimeError(f"夹爪初始化失败: {msg_g}")
+        sleep(1.0)   # 初始化后再稳定一下，避免紧接查询超时（实测延迟）
+    else:
+        say("夹爪已初始化")
+    sleep(0.5)
     before = gripper.opening_percent()
-    gripper.set_and_verify_opening(gripper.OPEN)
-    say("夹爪开度 0 ->", gripper.opening_percent(), "% (was", before, ")")
+    say("阶段1: 张开夹爪（当前开度", before, "%）")
+    if before >= 95:
+        say("夹爪已是张开状态，跳过张开指令")
+    else:
+        gripper.set_and_verify_opening(gripper.OPEN)
+        say("夹爪开度", before, "->", gripper.opening_percent(), "%")
 
     # 正确的姿态补偿（与 pose.tcp_target 正向公式严格互逆）：
     #   TCP = 抓取系原点 + R_tool @ tcp_offset
@@ -167,6 +189,16 @@ try:
     say("正向反推尖端 [mm]:", tip_back.round(2).tolist(), f"误差 {err:.3f} mm")
     if err > 1.0:
         raise RuntimeError(f"补偿几何自检失败 err={err:.2f}mm")
+
+    # 安全闸门：尖端目标 Z 必须 >= 物块表面 Z - 12mm。
+    # 不依赖桌面估计(surface_height 口径不稳)，直接以表面为基准。
+    # 允许 depth<=12mm(斜27°时下探约10.7mm，尖端Z~39mm，离桌面~33mm)，让指尖探到方块中部再闭合；
+    # 2026-12-16 曾因 depth=20(旧表面下尖端Z~14mm)触碰桌面并按急停，此闸门仍拦截该类指令。
+    tip_min_z = surface[2] - 12.0
+    say(f"安全闸门: 物块表面Z={surface[2]:.1f}mm, 尖端目标Z={grab_point[2]:.1f}mm, 下限={tip_min_z:.1f}mm")
+    if grab_point[2] < tip_min_z:
+        raise RuntimeError(f"安全中止：尖端目标Z={grab_point[2]:.1f}mm 低于下限{tip_min_z:.1f}mm，"
+                           f"再下降会碰桌面。请把 grasp_depth_mm 调小或重新标定抓取点。")
 
     # 阶段2：XY 到补偿目标上方，Z 保持
     mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_LIN), "LIN")

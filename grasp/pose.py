@@ -24,6 +24,33 @@ def validate_rigid(matrix, name):
     return array
 
 
+def world_camera_matrix(t_world_texture_camera, t_texture_depth=None):
+    """Return the 4x4 matrix that maps a Depth-frame camera point to World.
+
+    The hand-eye result ``T_world_camera`` is solved on the Texture (colour)
+    image, so its camera frame is the Texture optical frame::
+
+        p_world = T_world_texture_camera @ p_texture
+
+    Perception back-projects depth pixels with Depth intrinsics, so its
+    ``camera_mm`` lives in the Depth optical frame.  Feeding that point
+    straight into the Texture-frame hand-eye matrix is a frame mismatch: on
+    this cell the factory Texture->Depth baseline is ~24 mm translation and
+    ~2.8 deg rotation, which at ~1.2 m working distance is an ~85 mm error.
+
+    ``t_texture_depth`` is the factory Texture->Depth extrinsic
+    (``p_depth = T_texture_depth @ p_texture``).  When supplied, its inverse
+    brings a Depth-frame point back to Texture before the hand-eye transform.
+    It is optional so existing configs without it keep their old behaviour;
+    configs that carry it get the corrected chain.
+    """
+    world_texture = validate_rigid(t_world_texture_camera, "T_world_camera")
+    if t_texture_depth is None:
+        return world_texture
+    texture_depth = validate_rigid(t_texture_depth, "T_texture_depth")
+    return world_texture @ np.linalg.inv(texture_depth)
+
+
 def translate(offset_mm):
     matrix = np.eye(4)
     matrix[:3, 3] = np.asarray(offset_mm, dtype=float)
