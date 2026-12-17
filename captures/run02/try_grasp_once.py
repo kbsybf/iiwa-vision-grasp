@@ -17,7 +17,9 @@ from time import monotonic, sleep
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+sys.path.insert(0, r"d:\iiwa-vision-grasp")
 sys.path.insert(0, r"d:\iiwa-vision-grasp\Code\robot\libiiwa")
+from grasp.pose import pose_from_xyz_abc, tcp_from_tip, tip_from_tcp
 import move_z_close_libiiwa as mz
 import gripper
 import gripper_init
@@ -170,18 +172,17 @@ try:
         gripper.set_and_verify_opening(gripper.OPEN)
         say("夹爪开度", before, "->", gripper.opening_percent(), "%")
 
-    # 正确的姿态补偿（与 pose.tcp_target 正向公式严格互逆）：
+    # 正确的姿态补偿（grasp.pose.tcp_from_tip，已单测）：
     #   TCP = 抓取系原点 + R_tool @ tcp_offset
     # 抓取系原点(夹爪尖端)要落在 P = surface + 沿接近方向下压 depth_mm。
     # 故 TCP 目标 = P + R_tool @ tcp_offset。tcp_offset 的 Z=-L 已被 R_tool 旋转计入，
     # 绝不能再额外叠加 L×z（那样杆长算两遍，TCP 会悬高 200mm）。
-    from scipy.spatial.transform import Rotation as Rot
-    r_tool = Rot.from_euler("xyz", [abc[2], abc[1], abc[0]])
-    approach_dir = r_tool.apply([0, 0, 1])        # 接近方向(工具Z，朝下为负Z)
+    approach_dir = z                                    # 工具Z(单位向量，朝下为负Z)，由当前 abc 算出
     grab_point = surface + approach_dir * depth_mm
-    tcp_goal = grab_point + r_tool.apply(tcp_offset)
+    t_world_tcp = tcp_from_tip(grab_point, abc, t_grasp_tcp)
+    tcp_goal = t_world_tcp[:3, 3]
     # 独立核对：用正向公式把 TCP 目标反推回尖端，应等于 grab_point
-    tip_back = tcp_goal - r_tool.apply(tcp_offset)
+    tip_back = tip_from_tcp(t_world_tcp, t_grasp_tcp)
     err = float(np.linalg.norm(tip_back - grab_point))
     say("复位后工具Z方向:", z.round(3).tolist(), f"tilt={tilt:.1f}deg")
     say("下压抓取点 P [mm]:", grab_point.round(1).tolist())
@@ -216,10 +217,10 @@ try:
             say("下降失败，停止")
             robot.shutdown()
         else:
-            # 阶段4：闭合（用完整旋转矩阵独立核对尖端实际落点）
+            # 阶段4：闭合（用抓取系反推独立核对尖端实际落点）
             q, m, tilt, z, xyz, abc = metrics(st)
-            r_now = Rot.from_euler("xyz", [abc[2], abc[1], abc[0]])
-            tip_now = 1000 * xyz - r_now.apply(tcp_offset)
+            tcp_now = pose_from_xyz_abc(1000 * xyz, abc)
+            tip_now = tip_from_tcp(tcp_now, t_grasp_tcp)
             say("下降到位 TCP [mm]:", (1000 * xyz).round(1).tolist())
             say("下降到位尖端 [mm]:", tip_now.round(1).tolist(),
                 "距抓取点", round(float(np.linalg.norm(tip_now - grab_point)), 1), "mm")

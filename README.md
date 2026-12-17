@@ -200,7 +200,9 @@ CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_m
 | `validate_rigid(matrix, name)` | 4×4 合法性：有限、底行 `0 0 0 1`、旋转正交、右手 |
 | `tool_rotation(yaw_deg)` | 顶抓姿态：工具 Z 轴朝 World −Z，绕 World Z 转 `yaw_deg` |
 | `euler_zyx(rotation)` | 转 KUKA A/B/C。内禀 ZYX，等价 `Rotation.from_euler("ZYX")`；含万向锁分支与重建校验 |
-| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 主函数 |
+| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 主函数（理论顶抓姿态：工具 Z 朝下） |
+| `tcp_from_tip(tip, abc, t_grasp_tcp)` | 实测姿态补偿：给定尖端落点与当前 A/B/C，返回 `T_world_tcp`（现场 27° 倾斜工具用这个） |
+| `tip_from_tcp(t_world_tcp, t_grasp_tcp)` | 上式的逆：由 TCP 位姿反推尖端落点，用于下降到位后的独立核对 |
 
 ```
 T_world_tcp = T_world_grasp @ translate(0, 0, grasp_depth_mm) @ T_grasp_tcp
@@ -305,6 +307,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 | --- | --- |
 | `test_plush.py` | 合成帧命中、空桌、多目标、触边、空洞、反射矩阵拒绝、完整链路、无候选时的阻断 |
 | `test_pose.py` | 工具轴朝下、TCP 偏置方向、下压深度、yaw 映射、欧拉角往返、非刚体拒绝 |
+| `test_pose_tip.py` | 倾斜姿态补偿 `tcp_from_tip`/`tip_from_tcp`：与 `tcp_target` 等价、往返、杆长只计一次、非法输入拒绝、12-16 日志数值回放 |
 | `test_sequence.py` | 步骤顺序、预抓高度、姿态保持、节拍估算、参数越界 |
 | `test_calibration.py` | 独立点误差、20/25 判定、重投影汇总 |
 | `test_trials.py` | CSV 往返、六分类、分组统计、矛盾行拒绝 |
