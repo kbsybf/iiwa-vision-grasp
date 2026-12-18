@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import struct
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -148,6 +149,10 @@ def wait_until(robot, target_m, abc, timeout_s):
 
 
 FAILURE_CLASSES = ("感知", "标定定位", "运动", "夹持", "掉落放置", "通信")
+# 通信层异常的现场来源：recv 超时（socket.timeout 即 TimeoutError）、回连断开
+# （ConnectionResetError/BrokenPipeError 等 ConnectionError）、短包或对端关闭导致
+# struct.unpack 长度不足（struct.error，12-16 运动中实测偶发）。
+COMMUNICATION_ERRORS = (TimeoutError, ConnectionError, struct.error)
 
 
 class FailureAbort(RuntimeError):
@@ -161,10 +166,13 @@ class FailureAbort(RuntimeError):
 
 
 def failure_class(error):
-    """把执行异常落到六类之一。显式类别优先，其余按现场归因约定兜底。"""
+    """把执行异常落到六类之一。显式类别优先；超时/断连/短包记通信；夹爪指令异常记夹持；
+    其余按现场归因约定兜底记运动。"""
     explicit = getattr(error, "failure_class", None)
     if explicit in FAILURE_CLASSES:
         return explicit
+    if isinstance(error, COMMUNICATION_ERRORS):
+        return "通信"
     return "夹持" if "夹爪" in str(error) else "运动"
 
 
