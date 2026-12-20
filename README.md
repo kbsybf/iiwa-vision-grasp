@@ -167,13 +167,13 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 | --- | --- |
 | `append_attempt(path, row)` | 校验并追加一行 |
 | `read_attempts(path)` | 读回全部行 |
-| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、耗时、失败类别分布 |
+| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、耗时、失败类别分布（误差列为执行残差，非验收定位偏差，见下） |
 
 分组口径写在 `TARGETS`：固定组 10 次全成，随机组 ≥30 次且 ≥90%。样本不够时 `pass=false`，`enough_trials` 单独给出。
 
 CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。
 
-`actual_*` 与 `error_mm` 是**物体落点**，需要人工量或用视频标注，脚本不自动填——自动填末端坐标会把「指令执行精度」错记成「落点精度」。末端读数写在 `note` 里。
+`actual_*` 与 `error_mm` 由 `grasp_run.py --log` 在下降到位后**自动回填**：`actual_*` 是末端 TCP 的到位回读坐标（World，mm），`error_mm = |actual − target|`（`trials.pose_error_mm`），语义是**执行残差**（指令抓取点 vs 到位回读，量级 0.5–2 mm），**不是**验收用的 20 mm 独立点定位偏差——后者由 `grasp.calibration` 拿未参与标定的独立物理点单独评定（见第七节）；`summarize()` 的 `error_mean_mm` / `error_max_mm` 同样只是执行残差统计，不得当定位验收指标引用。物体落点与目标损坏不在 `actual_*` / `error_mm` 里，需目视/视频确认后人工写进 `note` 或单独台账。下降到位之前就中止的试次（无候选、外参/TCP 缺失、回连失败、起点闸门拒绝）`actual_*` 与 `error_mm` 留空，不补 0。
 
 ### perception/plush.py — 单目标感知
 
