@@ -345,11 +345,18 @@ def main():
 
     print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}"
           f"（{'双' if args.double else '单'}精度，须与柜侧过程数据页一致）", flush=True)
-    robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
     started = monotonic()
     readback = {"frame_id": payload.get("frame_id", "")}
+    robot = None
     try:
-        robot._communication.set_timeout(2.5)
+        try:
+            robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
+            robot._communication.set_timeout(2.5)
+        except Exception as error:
+            # 回连阶段（bind 失败、等 accept 出错、设超时失败）与运动中通信异常同属通信层。
+            # 放在 try 之外时这一轮既没有 CSV 行也没有归类：拒抓不计入总试次（验收要求计），
+            # 30 次连续统计的通信失败被静默漏掉，成功率被高估。
+            raise FailureAbort(f"回连阶段失败：{error}", "通信") from error
         completed, readback_note = execute_plan(robot, steps, args.execute, args.tool, readback)
     except Exception as error:
         category = failure_class(error)
@@ -359,7 +366,8 @@ def main():
                         monotonic() - started, False, category, args.note)
         raise
     finally:
-        robot.shutdown()
+        if robot is not None:
+            robot.shutdown()
     if completed and args.log:
         log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                     monotonic() - started, True, "无",
