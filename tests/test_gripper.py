@@ -96,6 +96,31 @@ class GripperGateTests(unittest.TestCase):
             gripper.opening_percent()
         self.assertEqual(connection.sent, [gripper.QUERY_INITIALIZED, gripper.READ_OPENING])
 
+    def test_stable_off_baseline_opening_counts_as_grasped(self):
+        # 每次 opening_percent/gripper_request 都先查询初始化位再读开度，
+        # 故每个逻辑步骤消耗 [INITIALIZED, 数据帧] 两帧。
+        frames = [
+            gripper.INITIALIZED, reply_to(gripper.READ_OPENING, 100),   # 基线读取
+            gripper.INITIALIZED, reply_to(gripper.CLOSE),               # 动作应答
+        ]
+        for _ in range(3):                                              # 连续稳定非基线 36%
+            frames += [gripper.INITIALIZED, reply_to(gripper.READ_OPENING, 36)]
+        patches, _ = serve(frames)
+        with patches:
+            value = gripper.set_and_verify_opening(gripper.CLOSE, timeout_s=2)
+        self.assertEqual(value, 36)
+
+    def test_baseline_reading_never_counts_as_grasped(self):
+        frames = [
+            gripper.INITIALIZED, reply_to(gripper.READ_OPENING, 100),   # 基线
+            gripper.INITIALIZED, reply_to(gripper.CLOSE),               # 动作应答
+        ]
+        for _ in range(20):                                             # 始终等于基线 100
+            frames += [gripper.INITIALIZED, reply_to(gripper.READ_OPENING, 100)]
+        patches, _ = serve(frames)
+        with patches, self.assertRaises(RuntimeError):
+            gripper.set_and_verify_opening(gripper.CLOSE, timeout_s=1)
+
 
 if __name__ == "__main__":
     unittest.main()

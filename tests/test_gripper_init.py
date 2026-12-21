@@ -43,7 +43,7 @@ class GripperInitTests(unittest.TestCase):
     def test_initialized_state_needs_no_command(self):
         patches, connection = serve([INITIALIZED])
         with patches:
-            ok, message = gripper_init.initialize()
+            ok, message = gripper_init.initialize(settle_s=0)
         self.assertTrue(ok)
         self.assertEqual(connection.sent, [QUERY_INITIALIZED])
         self.assertIn("已处于初始化状态", message)
@@ -66,7 +66,7 @@ class GripperInitTests(unittest.TestCase):
             INITIALIZED,
         ])
         with patches:
-            ok, message = gripper_init.initialize()
+            ok, message = gripper_init.initialize(settle_s=0)
         self.assertTrue(ok)
         self.assertIn("初始化成功", message)
         self.assertEqual(
@@ -78,7 +78,7 @@ class GripperInitTests(unittest.TestCase):
         wrong = bytes.fromhex("FF FE FD FC 01 08 02 01 00 01 00 00 00 FB")
         patches, _ = serve([NOT_INITIALIZED, NOT_INITIALIZED, wrong])
         with patches, self.assertRaises(RuntimeError):
-            gripper_init.initialize()
+            gripper_init.initialize(settle_s=0)
 
     def test_state_not_changed_after_command_is_reported(self):
         # 帧序：查状态 → (请求前置查询, 命令回包) → 窗口 0 s 不消费帧 → 到期直读一次
@@ -90,7 +90,7 @@ class GripperInitTests(unittest.TestCase):
         ])
         with patches, mock.patch.object(gripper_init, "STATUS_TIMEOUT_S", 0.0):
             with self.assertRaises(RuntimeError) as caught:
-                gripper_init.initialize()
+                gripper_init.initialize(settle_s=0)
         message = str(caught.exception)
         # 实机证明帧是对的、只是慢，所以措辞必须先让人复查状态，不能直接断言帧错。
         self.assertIn("先跑 gripper_init.py --dry-run", message)
@@ -105,7 +105,7 @@ class GripperInitTests(unittest.TestCase):
             INITIALIZED,
         ])
         with patches, mock.patch.object(gripper_init, "STATUS_TIMEOUT_S", 0.0):
-            ok, message = gripper_init.initialize()
+            ok, message = gripper_init.initialize(settle_s=0)
         self.assertTrue(ok)
         self.assertIn("超过", message)
 
@@ -113,11 +113,36 @@ class GripperInitTests(unittest.TestCase):
         # 5 s 已被实机证伪；不允许再缩回去。
         self.assertGreaterEqual(gripper_init.STATUS_TIMEOUT_S, 15.0)
 
+    def test_settle_wait_happens_after_success(self):
+        # 2026-12-15 实机：状态位变 1 后立刻 CLOSE 会超时无回包，等几秒才成功。
+        patches, _ = serve([
+            NOT_INITIALIZED,
+            NOT_INITIALIZED,
+            gripper_init.INITIALIZE,
+            INITIALIZED,
+        ])
+        with patches, mock.patch.object(gripper_init, "sleep") as sleep_mock:
+            ok, message = gripper_init.initialize()
+        self.assertTrue(ok)
+        sleep_mock.assert_called_once_with(gripper_init.SETTLE_S)
+        self.assertIn("稳定等待", message)
+
+    def test_settle_wait_can_be_skipped_for_tests(self):
+        patches, _ = serve([
+            NOT_INITIALIZED,
+            NOT_INITIALIZED,
+            gripper_init.INITIALIZE,
+            INITIALIZED,
+        ])
+        with patches, mock.patch.object(gripper_init, "sleep") as sleep_mock:
+            gripper_init.initialize(settle_s=0)
+        sleep_mock.assert_not_called()
+
     def test_abnormal_status_frame_is_rejected(self):
         bad = bytes.fromhex("FF FE FD FC 01 08 02 00 00 02 00 00 00 FB")
         patches, _ = serve([bad])
         with patches, self.assertRaises(RuntimeError):
-            gripper_init.initialize()
+            gripper_init.initialize(settle_s=0)
 
     def test_query_status_does_not_skip_initialized_frame(self):
         # gripper_request 会把 INITIALIZED 当抢答帧跳过；query_status 必须直接读到它

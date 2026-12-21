@@ -1,0 +1,19 @@
+=== 释放 A7 + 重试转姿态 ===
+目标抓取姿态 ABC [deg]: [0.0, -0.0, 180.0]
+抓取点 XYZ [mm]: [-211.0, 465.5, 234.9] (Z 未验证)
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+Joints [deg]:   125.91    16.27     7.48   -85.35   150.25   -79.18  -174.72
+Flange XYZ [mm]:   -298.2    420.1    571.3
+Flange |p| [mm]: 769.3
+Flange ABC [deg]:   -46.19     0.54  -152.91
+各轴限位余量 [deg]: [44.1, 103.7, 162.5, 34.6, 19.8, 40.8, 0.3]
+[阶段1] A7 贴限（余量 0.3°），关节 PTP 拉回 -90.0°
+[阶段1] 到位
+释放后关节 [deg]: [125.91, 16.28, 7.48, -85.36, 150.25, -79.18, -90.0]
+释放后姿态 ABC [deg]: [-130.5399932861328, 27.020000457763672, -177.89999389648438]
+[阶段2] 原地转姿态到 [0.0, -0.0, 180.0] 位置保持 [-298.2, 420.1, 571.3]
+[阶段2] 报错 Error.ASYNCHRONOUS_MOTION_ERROR
+ERROR: Traceback (most recent call last):
+  File "d:\iiwa-vision-grasp\captures\run02\free_a7_rotate.py", line 122, in <module>
+    raise RuntimeError(f"转姿态失败: {msg}")
+RuntimeError: 转姿态失败: 报错 Error.ASYNCHRONOUS_MOTION_ERROR

@@ -1,0 +1,19 @@
+=== 分步抓取 ===
+视觉抓取点 [mm]: [-211.02, 465.52, 234.91] (Z 未验证)
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+起点 [mm]: [-285.6600036621094, 428.6600036621094, 571.4099731445312]
+保持姿态 ABC [deg]: [-48.11000061035156, 0.46000000834465027, -152.35000610351562]
+XY 对位: 总距离 83.2mm，拆成 6 步（每步≤15.0mm）
+  [XY 对位 1/6] 运动中出现错误 Error.ASYNCHRONOUS_MOTION_ERROR
+  [XY 对位 1/6] 运动前有错误 Error.ASYNCHRONOUS_MOTION_ERROR，清标志
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\grasp_stepped.py", line 102, in <module>
+    move_stepped(robot, approach, abc, "XY 对位")
+  File "D:\iiwa-vision-grasp\captures\run02\grasp_stepped.py", line 72, in move_stepped
+    one_step(robot, waypoint / 1000.0, abc, f"{label} {i}/{n}")
+  File "D:\iiwa-vision-grasp\captures\run02\grasp_stepped.py", line 37, in one_step
+    state = mz.checked_state(robot)
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\move_z_close_libiiwa.py", line 22, in checked_state
+    raise RuntimeError(f"机械臂状态异常 {state['last_error']}")
+RuntimeError: 机械臂状态异常 Error.ASYNCHRONOUS_MOTION_ERROR

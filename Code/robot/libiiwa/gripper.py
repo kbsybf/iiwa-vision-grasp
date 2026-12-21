@@ -62,16 +62,34 @@ def opening_percent():
     return value
 
 
-def set_and_verify_opening(command, before_write=None):
+def set_and_verify_opening(command, before_write=None, timeout_s=6.0, settle_samples=3):
+    """发动作帧并确认到位。
+
+    闭合到位有两种：空夹一路收到 target%，或指间有物体时夹爪停在一个稳定的
+    中间开度（夹住）。仅当开度等于指令前基线时不算稳定——那只是机械动作还没起来，
+    若据此判成功，空夹会被当成夹住。窗口要求连续 settle_samples 次相同且非基线。
+    """
     target = command[OPENING_INDEX]
+    before = opening_percent()
     if gripper_request(command, before_write=before_write) != command:
         raise RuntimeError("夹爪动作指令已发送，应答未确认，请在现场检查")
-    deadline = monotonic() + 5
+    deadline = monotonic() + timeout_s
+    window = []
     while monotonic() < deadline:
-        if opening_percent() == target:
-            return target
+        value = opening_percent()
+        if value == target:
+            return value
+        if value == before:
+            window.clear()          # 回到基线 = 没动或已退回，不算夹住
+        else:
+            window.append(value)
+            if (len(window) >= settle_samples
+                    and len(set(window[-settle_samples:])) == 1):
+                return value        # 非基线稳定开度 = 夹住物体
         sleep(0.25)
-    raise RuntimeError(f"夹爪已应答动作指令，未确认开度达到 {target}%")
+    raise RuntimeError(
+        f"夹爪 {timeout_s:g} 秒内既未到 {target}%，也未在非基线开度上稳定"
+        f"（指令前 {before}%）")
 
 
 def main():

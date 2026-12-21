@@ -130,7 +130,10 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── pose.py              位姿合成、欧拉角、矩阵校验
 │   ├── sequence.py          六步动作序列与节拍估算
 │   ├── calibration.py       独立点毫米误差与验收判定
-│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查
+│   ├── tcp_four_point.py    工具 TCP 四点法解算（12-15 实测）
+│   ├── board_pose.py        棋盘格在相机系的位姿（手眼采集）
+│   ├── handeye_session.py   手眼采集会话：追加/覆盖检查/生成输入
+│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查 + 冻结闸门
 ├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
 │   ├── read_iiwa.py         读关节角与法兰位姿
 │   ├── gripper.py           以太网夹爪协议
@@ -139,6 +142,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
 ├── tests/                   6 个文件 43 个用例，全部离线
 ├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
+├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
 ```
@@ -163,13 +167,13 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 | --- | --- |
 | `append_attempt(path, row)` | 校验并追加一行 |
 | `read_attempts(path)` | 读回全部行 |
-| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、耗时、失败类别分布 |
+| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、耗时、失败类别分布（误差列为执行残差，非验收定位偏差，见下） |
 
 分组口径写在 `TARGETS`：固定组 10 次全成，随机组 ≥30 次且 ≥90%。样本不够时 `pass=false`，`enough_trials` 单独给出。
 
 CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。
 
-`actual_*` 与 `error_mm` 是**物体落点**，需要人工量或用视频标注，脚本不自动填——自动填末端坐标会把「指令执行精度」错记成「落点精度」。末端读数写在 `note` 里。
+`actual_*` 与 `error_mm` 由 `grasp_run.py --log` 在下降到位后**自动回填**：`actual_*` 是末端 TCP 的到位回读坐标（World，mm），`error_mm = |actual − target|`（`trials.pose_error_mm`），语义是**执行残差**（指令抓取点 vs 到位回读，量级 0.5–2 mm），**不是**验收用的 20 mm 独立点定位偏差——后者由 `grasp.calibration` 拿未参与标定的独立物理点单独评定（见第七节）；`summarize()` 的 `error_mean_mm` / `error_max_mm` 同样只是执行残差统计，不得当定位验收指标引用。物体落点与目标损坏不在 `actual_*` / `error_mm` 里，需目视/视频确认后人工写进 `note` 或单独台账。下降到位之前就中止的试次（无候选、外参/TCP 缺失、回连失败、起点闸门拒绝）`actual_*` 与 `error_mm` 留空，不补 0。
 
 ### perception/plush.py — 单目标感知
 
@@ -196,7 +200,9 @@ CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_m
 | `validate_rigid(matrix, name)` | 4×4 合法性：有限、底行 `0 0 0 1`、旋转正交、右手 |
 | `tool_rotation(yaw_deg)` | 顶抓姿态：工具 Z 轴朝 World −Z，绕 World Z 转 `yaw_deg` |
 | `euler_zyx(rotation)` | 转 KUKA A/B/C。内禀 ZYX，等价 `Rotation.from_euler("ZYX")`；含万向锁分支与重建校验 |
-| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 主函数 |
+| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 主函数（理论顶抓姿态：工具 Z 朝下） |
+| `tcp_from_tip(tip, abc, t_grasp_tcp)` | 实测姿态补偿：给定尖端落点与当前 A/B/C，返回 `T_world_tcp`（现场 27° 倾斜工具用这个） |
+| `tip_from_tcp(t_world_tcp, t_grasp_tcp)` | 上式的逆：由 TCP 位姿反推尖端落点，用于下降到位后的独立核对 |
 
 ```
 T_world_tcp = T_world_grasp @ translate(0, 0, grasp_depth_mm) @ T_grasp_tcp
@@ -204,11 +210,53 @@ xyz_m   = T_world_tcp[:3, 3] / 1000
 abc_rad = euler_zyx(T_world_tcp[:3, :3])
 ```
 
-- `T_grasp_tcp`：抓取系 → 控制柜 TCP。**必须实测**。工具数据还停在法兰（`/Tcp1` 与 `Gripper (Root)` 重合）时它等于 `translate(0,0,-L)`，L 是法兰到指尖距离（约 50–100 mm），漏掉就是同量级系统偏差，直接击穿 20 mm 指标。
+- `T_grasp_tcp`：抓取系 → 控制柜 TCP。**必须实测**。工具数据还停在法兰（`/Tcp1` 与 `Gripper (Root)` 重合）时它等于 `translate(0,0,-L)`，L 是 Tcp1 系下接触点到原点的距离（12-15 四点法实测 `p≈(-0.58, 3.00, 200.45) mm`，已填入 `examples/demo_config.json`），漏掉就是同量级系统偏差，直接击穿 20 mm 指标。
 - `grasp_depth_mm`：TCP 越过表面点的深度，正值表示继续下压。
 - 顶抓且 `yaw_deg=0` 时解为 `A=0, B=0, C=π`；`yaw_deg` 直接进 A。
 
 `T_grasp_tcp` 传 `None` 抛异常；平移接近 0 时在结果里挂 `warning`——那基本意味着没标定，仍是法兰中心。
+
+### grasp/tcp_four_point.py — 工具 TCP 四点法解算
+
+示教器「工具 Gripper / TCP Tcp1 / 全局」页的四组读数进来，输出 Tcp1/法兰系下的接触点偏移 `p`、固定点 `q`、逐点残差、留一法漂移和 `T_grasp_tcp`。纯离线，不连机器人。
+
+| 函数 | 作用 |
+| --- | --- |
+| `solve(points)` | 解 `R_i·p + t_i = q`；设计矩阵秩 <6（姿态共轴）直接拒绝；残差 >10 mm 或留一法漂移 >15 mm 标 `check`（只是粗筛，不是验收口径） |
+| `grasp_tcp_matrix(p_mm)` | 按仓库约定（抓取系与 Tcp1 同姿态，R=I）生成 `T_grasp_tcp`，平移 = `-p` |
+| `parse_point(text)` | `标签\|X,Y,Z\|A,B,C` 或 `X,Y,Z\|A,B,C`（mm/度） |
+
+```
+.venv/Scripts/python -m grasp.tcp_four_point --point "P1|X,Y,Z|A,B,C" --point ...
+```
+
+只解位置，不解绕 Z 的安装角（ABC）：四点法对这个角不可观，`R=I` 假定两指张开方向沿 Tcp1 的 Y；实际安装有偏角时用 `yaw_deg` 吸收。**四点法结果只填 PC 侧 `T_grasp_tcp`，柜内 `Tcp1` 保持与法兰根重合**，两边都填会重复补偿一个杆长。
+
+### grasp/board_pose.py 与 grasp/handeye_session.py — 手眼标定采集（D3–D5）
+
+出厂内参冻结在 `examples/camera_fm851_e2.json`（FM851-E2，`1280×960`，`fx=fy=1101.37, cx=640.51, cy=485.00`，`depth_scale_mm=1.0`，畸变按 0 处理）。**12-15 决定直接使用出厂内参，不做棋盘格自标核对**；分辨率必须锁定 `1280×960`，切到 `640×480` 必须换那一套内参。
+
+| 模块 | 作用 |
+| --- | --- |
+| `grasp.board_pose` | 从一张 1280×960 棋盘格图测 `T_camera_target`：图像尺寸必须等于内参分辨率；角点未检出不兜底；板心解到相机后方或重投影 RMS > 2 px 拒绝。输出 4×4 矩阵、`reprojection_rms_px` 与所用棋盘规格 |
+| `grasp.handeye_session` | 采集会话：`--add` 把 `board_pose --out` 的 JSON 和 `read_iiwa` 的 `X,Y,Z,A,B,C` 追加成一条（自动转 `T_world_tcp`）；默认输出进度、旋转覆盖、重投影告警与 `ready`；`--write-handeye` 生成 `grasp.handeye --input` 输入；`--solve` 直接解；样本 `split` 仅接受 `train`/`validation`/`excluded`（省略即 `train`），拼错如 `val` 直接报错拒绝，不会被悄悄当训练样本 |
+
+现场采集（建议 12–20 组、至少 6 组；需 ≥3 个不平行旋转轴，单轴相对转角 20–30°）：
+
+```
+.venv/Scripts/python -m grasp.board_pose --image calib\p01.png --cols 9 --rows 6 --square-mm 20 --out calib\p01_target.json
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --add p01 --tcp "50.4,341.2,543.7,94.68,30.04,109.73" --target-file calib\p01_target.json
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json                # 进度与旋转覆盖检查
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --solve        # 解 T_world_camera
+.venv/Scripts/python -m grasp.handeye_session --session calib\handeye.json --write-handeye calib\handeye_input.json
+.venv/Scripts/python -m grasp.handeye --input calib\handeye_input.json --out calib\handeye_report.json
+```
+
+- 棋盘格刚性固定在夹爪/工具上；整场板面朝向相机不要倒置（对称棋盘倒置会被从对角起排，表现为一条坏位姿）。方格边长按**实测**填，填错只等比缩放平移、不会报错。
+- `--tcp` 用 `read_iiwa` 的 Tcp1 读数（柜内工具数据为 0，即法兰位姿）；不要把 `T_grasp_tcp` 混进手眼输入，板子在 TCP 系的固定偏置由 `T_gripper_target` 一起解出。
+- 彩色图若未与深度图配准，用 `--intrinsics` / `--distortion` 覆盖为彩色内参；直接套深度内参会把板位姿系统带偏。
+- 解出的 `T_world_camera` 填进 `examples/demo_config.json`，再用 `grasp.calibration` 拿独立点复核 `<20 mm`。
+- **冻结闸门 `acceptance`（12-16 新增）**：`grasp.handeye` 报告多出 `acceptance`，四项全过才 `freezable=true`：①闭合残差均值 ≤5 mm 且最大 ≤10 mm（`status=ok`）；②旋转刚性：两两 `||Δangle(板)−Δangle(夹爪)||` 最大 ≤0.3°（与手眼外参无关，专门抓棋盘相对夹爪微动）；③留一法外参平移散布最大 ≤10 mm；④留出验证：样本标 `split:"validation"`（至少 3 个，不参与求解），板心/角点误差 ≤20 mm（给 `board{cols,rows,square_mm}` 才算角点误差，否则只算板心）。`split:"excluded"` 不参与求解也不计入总数。`grasp.handeye_session` 的 `--write-handeye`/`--solve` 会保留 `board` 与 `split`。**validation 不足或任一项不过时，禁止把该 `T_world_camera` 填进配置。**
 
 ### grasp/sequence.py — 动作序列
 
@@ -246,10 +294,11 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 | `move_z_close_libiiwa.py` | 联调自检：World Z ±50 mm、5 mm/s、到位后开或合。带 RUN 二次确认、起点校验、错误码检查、45 s 到位等待、异常 `command_stop()`。`grasp_run.py` 的安全分支从这里来 |
 | `grasp_run.py` | 按 `pipeline.py` 的 JSON 逐段执行：预检姿态一致性 → 打步骤表 → RUN → 逐段下发并轮询 `near_pose` → 夹爪按百分比动作 |
 
-`grasp_run.py` 有两处跟示例脚本不同，都是实战必需：
+`grasp_run.py` 有三处跟示例脚本不同，都是实战必需：
 
 1. **夹爪不许等到「开度 == 目标」**。合爪到 0% 时指间夹着 30 mm 的木块，物理上到不了 0%，示例脚本的 `set_and_verify_opening` 会一直等到超时报错。这里的判定改成：**到达目标（空夹），或在「不等于指令前开度」的开度上连续三次读数不变（被物体挡住）**，都算就位，并打印实际开度。指令前那次读数必须先读——帧发出到手指动起来之间有一段静止，把这段静止当成稳定，会让合爪以原开度报成功。
-2. **抬升后复读一次开度**。开度变化超过 5% 说明在滑脱，打警告。文档说得很清楚：开度回读不能单独证明夹住了，但它是唯一可程序化的旁证。
+2. **抬升后复读一次开度**。开度变化超过 5% 说明在滑脱，立即中止后续转移，抛 `FailureAbort` 并按**掉落放置**记失败（不再只打警告后记为成功）。文档说得很清楚：开度回读不能单独证明夹住了，但它是唯一可程序化的旁证。
+3. **通信类异常单独归因**。回连超时（`TimeoutError`/`socket.timeout`）、连接断开（`ConnectionError`）和运动中偶发短包（`struct.error`）记**通信**，不再兜底成运动；有显式类别时仍以显式类别为准，夹爪指令异常仍是夹持。**回连阶段**（`LibIiwa` 构造里的 bind/accept、设置 socket 超时）的失败同样包成 `FailureAbort(..., "通信")` 并写一行 `失败/通信` 到 CSV（带 `--log` 时），而不是在 try 之外冒泡漏记——拒抓也计入总试次。
 
 只做保持姿态的平移，序列里出现姿态变化会拒绝执行。
 
@@ -259,6 +308,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 | --- | --- |
 | `test_plush.py` | 合成帧命中、空桌、多目标、触边、空洞、反射矩阵拒绝、完整链路、无候选时的阻断 |
 | `test_pose.py` | 工具轴朝下、TCP 偏置方向、下压深度、yaw 映射、欧拉角往返、非刚体拒绝 |
+| `test_pose_tip.py` | 倾斜姿态补偿 `tcp_from_tip`/`tip_from_tcp`：与 `tcp_target` 等价、往返、杆长只计一次、非法输入拒绝、12-16 日志数值回放 |
 | `test_sequence.py` | 步骤顺序、预抓高度、姿态保持、节拍估算、参数越界 |
 | `test_calibration.py` | 独立点误差、20/25 判定、重投影汇总 |
 | `test_trials.py` | CSV 往返、六分类、分组统计、矛盾行拒绝 |
@@ -292,6 +342,7 @@ py -3.12 -m venv .venv
   "frame_id": "block-001",
   "frames_npz": "block-001.npz",
   "intrinsics": [600, 600, 320, 240],
+  "depth_scale_mm": 1.0,
   "thresholds": {
     "plane_tol_mm": 3, "min_height_mm": 12, "min_delta_mm": 10,
     "max_std_mm": 5, "min_clearance_px": 4, "min_area_px": 80
@@ -299,7 +350,7 @@ py -3.12 -m venv .venv
 }
 ```
 
-`intrinsics` 顺序 fx、fy、cx、cy。裁过图就要把主点减去裁剪偏移。阈值按空桌波动、目标最低高度、工作距离三者定，别照抄。
+`intrinsics` 顺序 fx、fy、cx、cy。裁过图就要把主点减去裁剪偏移。阈值按空桌波动、目标最低高度、工作距离三者定，别照抄。`perception.record` 写出的 `background_mm` / `current_mm` 已经换算成毫米，所以 `depth_scale_mm` 固定为 `1.0`（原始换算系数留在 `_camera.source_depth_scale_mm`）；若再填原始系数，回放会二次缩放。
 
 ### 实机
 
@@ -378,7 +429,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 
 ## 十、风险与应对
 
-1. **工具 TCP 未标定**。`/Tcp1` 与 `Gripper (Root)` 重合时 TCP 在法兰中心，视觉点按指尖算会系统性偏一个夹爪长度（50–100 mm），远超 20 mm 指标。必须先测 TCP 并写入工具数据，代码里已强制阻断。
+1. **工具 TCP 已实测（12-15 四点法），但只标了位置**。`/Tcp1` 与 `Gripper (Root)` 重合时 TCP 在法兰中心；接触点实测在 Tcp1 系 `p=(-0.576, 2.999, 200.449) mm`（残差 RMS 2.85 mm、留一法最大漂移 8.4 mm），已填入 `examples/demo_config.json` 的 `T_grasp_tcp`。绕 Z 的安装角四点法测不出，由 `yaw_deg` 吸收，首通前须目视确认两指方向；该偏移只填 PC 配置，柜内工具数据保持为 0，否则重复补偿一个杆长。
 2. **上位机 IP 会变**。libiiwa 是反向连接：上位机 bind 端口等机器人回连，所以 IP 一变就有三处要同步，漏一个就收不到回连——控制柜 Java 工程的 `controller_ip`、`read_iiwa.py` 的 `--ip`、`move_z_close_libiiwa.py` 里硬编码的 `PC_IP`（这个脚本没有 `--ip` 参数，换了机器要改那一行）。`grasp_run.py` 用 `--ip` 覆盖，不用改文件。
 3. **SmartServo 授权与端口**。现场跑过的是 `PcControl`（30006），libiiwa 需要 `LibIiwa`（12225），两者不是一回事。日志出现过 `PC request: request_incomplete`，协议健壮性要盯。
 4. **部署依赖**。`libiiwa.py` 不在联调包内，需从上游 commit `a17a49114cbbbc1a794d66eaccd6e41586c75441` 取；Java 6 构建需 4 处显式类型转换；`processDataContainer` 合入 `RoboticsAPI.data.xml`。
@@ -387,6 +438,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 7. **深度缺失**。先看 `roi_invalid_depth_ratio`，再决定是否要中值滤波、空洞填补或 RGB 掩膜兜底。可靠 Z 缺失时应拒抓该候选。
 8. **手眼退化**。只平移会让 AX=XB 退化；位姿需覆盖至少 3 个不平行旋转轴，单轴转 20–30°，20–30 组多样位姿优于 30 组近重复姿态。
 9. **木块斜放打滑**。夹爪没有自动对齐朝向，`yaw_deg` 目前手填。木块长宽比大时这个误差直接变成滑脱，务必先手动量角。
+10. **内参直接使用出厂值（12-15 决定）**。`examples/camera_fm851_e2.json` 里的 `1280×960` 内参来自 SDK 出厂读数，没有棋盘格自标核对；畸变系数未读出、按 0 处理。手眼与感知必须锁死 `1280×960`；若彩色图与深度图未配准，棋盘格位姿要改用彩色内参。外参精度最终由 `grasp.calibration` 的独立点误差验收兜底。
 
 ---
 

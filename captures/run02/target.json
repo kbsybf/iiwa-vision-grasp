@@ -1,0 +1,199 @@
+{
+  "status": "candidate",
+  "uv_px": [
+    503,
+    139
+  ],
+  "camera_mm": [
+    -155.5675749294061,
+    -391.4361204681443,
+    1246.0
+  ],
+  "clearance_px": 16.0,
+  "depth_std_mm": 0.27129319890207737,
+  "surface_height_mm": 44.053760671343696,
+  "mask_px": 2166,
+  "roi_invalid_depth_ratio": 0.1916,
+  "roi_xywh": [
+    483,
+    113,
+    50,
+    57
+  ],
+  "source": "recorded",
+  "frame_id": "run02-20261215_190006",
+  "_world_surface_note": "2026-12-16 修正：world_surface_mm 由 pipeline 用 T_world_camera @ inv(T_texture_depth) @ camera_mm 重算。旧值[-211.6,462.5,34.5]把 Depth 系点云误套 Texture 系手眼外参，偏约85mm（与现场60-80mm系统误差吻合）；修正后[-294.9,454.4,49.8]。外参来源 examples/demo_config.json 的 T_texture_depth。",
+  "world_surface_mm": [
+    -294.93926606319206,
+    454.3570902076988,
+    49.80518525153673
+  ],
+  "grasp": {
+    "status": "ok",
+    "T_world_tcp": [
+      [
+        1.0,
+        0.0,
+        0.0,
+        -294.36276606319205
+      ],
+      [
+        0.0,
+        -1.0,
+        -1.2246467991473532e-16,
+        457.3557902076988
+      ],
+      [
+        0.0,
+        1.2246467991473532e-16,
+        -1.0,
+        250.25458525153672
+      ],
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+      ]
+    ],
+    "xyz_mm": [
+      -294.36276606319205,
+      457.3557902076988,
+      250.25458525153672
+    ],
+    "xyz_m": [
+      -0.29436276606319206,
+      0.45735579020769884,
+      0.2502545852515367
+    ],
+    "abc_rad": [
+      0.0,
+      -0.0,
+      3.141592653589793
+    ]
+  },
+  "plan": {
+    "params": {
+      "pre_grasp_mm": 100.0,
+      "lift_mm": 60.0,
+      "descend_mm_s": 5.0,
+      "transfer_mm_s": 50.0,
+      "close_percent": 0,
+      "open_percent": 100,
+      "transfer_motion": "lin",
+      "gripper_settle_s": 3.0,
+      "perception_s": null
+    },
+    "steps": [
+      {
+        "name": "pre_grasp",
+        "motion": "lin",
+        "target_mm": [
+          -294.36276606319205,
+          457.3557902076988,
+          350.2545852515367
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 50.0,
+        "travel_mm": 0.0,
+        "duration_s": 0.0
+      },
+      {
+        "name": "descend",
+        "motion": "lin",
+        "target_mm": [
+          -294.36276606319205,
+          457.3557902076988,
+          250.25458525153672
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 5.0,
+        "travel_mm": 100.0,
+        "duration_s": 20.0
+      },
+      {
+        "name": "close",
+        "motion": "gripper",
+        "gripper_percent": 0,
+        "travel_mm": 0.0,
+        "duration_s": 3.0
+      },
+      {
+        "name": "lift",
+        "motion": "lin",
+        "target_mm": [
+          -294.36276606319205,
+          457.3557902076988,
+          310.2545852515367
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 5.0,
+        "travel_mm": 60.0,
+        "duration_s": 12.0
+      }
+    ],
+    "travel_mm": 159.99999999999994,
+    "estimated_s": 35.0,
+    "estimated_s_is_lower_bound": true,
+    "budget": {
+      "phases": [
+        {
+          "name": "perceive",
+          "s": null,
+          "basis": "待实测"
+        },
+        {
+          "name": "approach",
+          "s": null,
+          "basis": "待实测"
+        },
+        {
+          "name": "descend",
+          "s": 20.0,
+          "basis": "参数推算"
+        },
+        {
+          "name": "close",
+          "s": 3.0,
+          "basis": "参数"
+        },
+        {
+          "name": "lift",
+          "s": 12.0,
+          "basis": "参数推算"
+        }
+      ],
+      "known_s": 35.0,
+      "gaps": [
+        "perceive",
+        "approach"
+      ],
+      "scope": "partial（缺 place_mm，只到抬升）",
+      "assumptions": [
+        "下降/抬升/转移耗时由几何距离与 plan 参数速度推算，未与实机安全速度核对",
+        "夹爪开合各按 gripper_settle_s=3 s 计，未实测"
+      ]
+    },
+    "cycle_decision": "over",
+    "cycle_target_s": 30.0,
+    "within_cycle_target": false,
+    "complete": false,
+    "warnings": [
+      "节拍缺口：perception_s 未实测，节拍不含采图与感知耗时",
+      "节拍缺口：未给 from_pose_mm，节拍不含采图位姿到 pre_grasp 的空行程",
+      "节拍已知相位合计 35.0 s 已超 30 s 验收窗口（未含：perceive、approach）"
+    ]
+  }
+}

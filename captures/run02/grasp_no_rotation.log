@@ -1,0 +1,15 @@
+=== 无转姿抓取尝试 ===
+视觉抓取点 [mm]: [-211.02, 465.52, 234.91] (Z 未验证)
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+起点 XYZ [mm]: [-330.6099853515625, 416.32000732421875, 571.4299926757812]
+保持姿态 ABC [deg]: [-48.119998931884766, 0.46000000834465027, -152.35000610351562]
+第一步：XY 移到 [-211.0, 465.5] Z 保持 571.4
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\grasp_no_rotation.py", line 75, in <module>
+    move_to(robot, approach / 1000.0, abc, "XY 对位", timeout_s=180)
+  File "D:\iiwa-vision-grasp\captures\run02\grasp_no_rotation.py", line 40, in move_to
+    state = mz.checked_state(robot)
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\move_z_close_libiiwa.py", line 22, in checked_state
+    raise RuntimeError(f"机械臂状态异常 {state['last_error']}")
+RuntimeError: 机械臂状态异常 Error.ASYNCHRONOUS_MOTION_ERROR

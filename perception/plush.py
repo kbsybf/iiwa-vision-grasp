@@ -45,12 +45,15 @@ def table_plane(points, tolerance):
     return normal, -float(normal @ center)
 
 
-def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0):
+def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_xywh=None):
     """Locate one target and return its camera-frame point in millimetres.
 
     depth_scale_mm 是相机原始码值到毫米的乘数（图漾的 DepthScaleUnit）：输出已是毫米
     时填 1.0，0.1 mm 码值时填 0.1。默认 1.0 是为了让合成帧与既有测试不用改，真实
     链路必须由 pipeline 显式传入——缺了就阻断，见 pipeline._missing_input()。
+
+    roi_xywh 是 [x, y, w, h] 像素矩形；给定时先裁切两帧再检测，返回的 uv_px 会加回
+    偏移转回全图坐标。用于侧视相机——视野里只有局部是工作台面，整幅图拟合不出桌面。
     """
     scale = float(depth_scale_mm)
     if not np.isfinite(scale) or scale <= 0:
@@ -58,7 +61,19 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0):
     bg, z = (np.asarray(a, dtype=float) * scale for a in (background, current))
     if bg.ndim != 2 or z.shape != bg.shape or min(z.shape) < 5:
         raise ValueError("expected two aligned 2D depth frames")
-    ray = rays(z.shape, intrinsics)
+
+    ox = oy = 0
+    if roi_xywh is not None:
+        x, y, w, h = (int(v) for v in roi_xywh)
+        if x < 0 or y < 0 or w < 5 or h < 5 or x + w > bg.shape[1] or y + h > bg.shape[0]:
+            raise ValueError("invalid roi_xywh")
+        ox, oy = x, y
+        bg, z = bg[y:y+h, x:x+w], z[y:y+h, x:x+w]
+
+    # 裁切后主点要平移到 ROI 局部坐标，否则光线方向整体偏移。
+    intrinsic_roi = (intrinsics[0], intrinsics[1],
+                     intrinsics[2] - ox, intrinsics[3] - oy)
+    ray = rays(z.shape, intrinsic_roi)
     for key in ("plane_tol_mm", "min_height_mm", "min_delta_mm", "max_std_mm",
                 "min_clearance_px", "min_area_px"):
         if not np.isfinite(policy[key]) or policy[key] <= 0:
@@ -94,14 +109,14 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0):
     score = distance / (1 + std / policy["max_std_mm"])
     v, u = np.unravel_index(np.argmax(np.where(allowed, score, -1)), z.shape)
     depth = float(np.median(z[v-2:v+3, u-2:u+3]))
-    roi = [int(value) for value in stats[ids[0], :4]]
-    x, y, w, h = roi
+    roi = [int(value) + offset for value, offset in zip(stats[ids[0], :4], (ox, oy, 0, 0))]
+    x, y, w, h = [int(value) for value in stats[ids[0], :4]]
     # Holes are invisible to a mask built from valid depth, so measure them in the ROI box.
     background_in_roi = bg_ok[y:y+h, x:x+w]
     depth_in_roi = np.isfinite(z[y:y+h, x:x+w]) & (z[y:y+h, x:x+w] > 0)
     expected = int(background_in_roi.sum())
     invalid_ratio = 1.0 - float((depth_in_roi & background_in_roi).sum()) / expected if expected else 0.0
-    return {"status": "candidate", "uv_px": [int(u), int(v)],
+    return {"status": "candidate", "uv_px": [int(u) + ox, int(v) + oy],
             "camera_mm": (ray[v, u] * depth).tolist(),
             "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
             "surface_height_mm": float(np.median(height[target])),

@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from grasp.pose import tcp_target, validate_rigid
+from grasp.pose import tcp_target, validate_rigid, world_camera_matrix
 from grasp.sequence import plan
 from perception.plush import candidate
 
@@ -18,7 +18,9 @@ def _grasp(result, config):
     if extrinsic is None:
         result["grasp"] = {"status": "blocked", "reason": "no_extrinsics"}
         return result
-    t_world_camera = validate_rigid(extrinsic, "T_world_camera")
+    # 手眼外参在 Texture 系求解，感知点云在 Depth 系反投影；给出出厂
+    # Texture->Depth 外参时先对齐相机系，否则几十毫米系统误差（见 pose.py）。
+    t_world_camera = world_camera_matrix(extrinsic, config.get("T_texture_depth"))
     surface = (t_world_camera @ [*result["camera_mm"], 1])[:3]
     result["world_surface_mm"] = surface.tolist()
     if config.get("T_grasp_tcp") is None:
@@ -56,7 +58,7 @@ def replay(bg, current, config):
                 "source": source, "frame_id": config.get("frame_id"),
                 "grasp": {"status": "blocked", "reason": reason}}
     result = candidate(bg, current, config["intrinsics"], config["thresholds"],
-                       config["depth_scale_mm"])
+                       config["depth_scale_mm"], config.get("roi_xywh"))
     result["source"] = source
     result["frame_id"] = config["frame_id"]
     return _grasp(result, config)

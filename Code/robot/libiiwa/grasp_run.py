@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import struct
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -147,6 +148,34 @@ def wait_until(robot, target_m, abc, timeout_s):
     raise RuntimeError(f"{timeout_s:.0f} 秒内未确认到位，流程终止")
 
 
+FAILURE_CLASSES = ("感知", "标定定位", "运动", "夹持", "掉落放置", "通信")
+# 通信层异常的现场来源：recv 超时（socket.timeout 即 TimeoutError）、回连断开
+# （ConnectionResetError/BrokenPipeError 等 ConnectionError）、短包或对端关闭导致
+# struct.unpack 长度不足（struct.error，12-16 运动中实测偶发）。
+COMMUNICATION_ERRORS = (TimeoutError, ConnectionError, struct.error)
+
+
+class FailureAbort(RuntimeError):
+    """中止且失败类别可由代码自身判定的异常（例如开度变化证实的滑脱）。"""
+
+    def __init__(self, message, failure_class):
+        if failure_class not in FAILURE_CLASSES:
+            raise ValueError(f"unknown failure class: {failure_class}")
+        super().__init__(message)
+        self.failure_class = failure_class
+
+
+def failure_class(error):
+    """把执行异常落到六类之一。显式类别优先；超时/断连/短包记通信；夹爪指令异常记夹持；
+    其余按现场归因约定兜底记运动。"""
+    explicit = getattr(error, "failure_class", None)
+    if explicit in FAILURE_CLASSES:
+        return explicit
+    if isinstance(error, COMMUNICATION_ERRORS):
+        return "通信"
+    return "夹持" if "夹爪" in str(error) else "运动"
+
+
 def execute_plan(robot, steps, execute, tool_index=0, readback=None):
     """Return (completed, note). readback is filled in place so a mid-run failure keeps
     whatever was already measured — that is what makes failure attribution possible."""
@@ -248,7 +277,10 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
             notes.append(f"抬升后开度={after}%")
             if abs(after - held) > SETTLE_TOLERANCE:
                 readback["slip"] = True
-                print(f"警告：开度由 {held}% 变为 {after}%，可能滑脱")
+                message = (f"抬升后开度由 {held}% 变为 {after}%"
+                           f"（变化 > {SETTLE_TOLERANCE}%），判定滑脱")
+                print(f"警告：{message}，中止后续转移")
+                raise FailureAbort(message + "，记掉落放置", "掉落放置")
     print(f"序列完成，夹爪开度 {opening_percent()}%")
     return True, " ".join(notes)
 
@@ -313,21 +345,29 @@ def main():
 
     print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}"
           f"（{'双' if args.double else '单'}精度，须与柜侧过程数据页一致）", flush=True)
-    robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
     started = monotonic()
     readback = {"frame_id": payload.get("frame_id", "")}
+    robot = None
     try:
-        robot._communication.set_timeout(2.5)
+        try:
+            robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
+            robot._communication.set_timeout(2.5)
+        except Exception as error:
+            # 回连阶段（bind 失败、等 accept 出错、设超时失败）与运动中通信异常同属通信层。
+            # 放在 try 之外时这一轮既没有 CSV 行也没有归类：拒抓不计入总试次（验收要求计），
+            # 30 次连续统计的通信失败被静默漏掉，成功率被高估。
+            raise FailureAbort(f"回连阶段失败：{error}", "通信") from error
         completed, readback_note = execute_plan(robot, steps, args.execute, args.tool, readback)
     except Exception as error:
-        print(f"执行中止：{error}，失败类别需现场复核后填写")
+        category = failure_class(error)
+        print(f"执行中止：{error}（失败类别记为 {category}；现场目视不符请更正 CSV）")
         if args.log:
             log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
-                        monotonic() - started, False,
-                        "夹持" if "夹爪" in str(error) else "运动", args.note)
+                        monotonic() - started, False, category, args.note)
         raise
     finally:
-        robot.shutdown()
+        if robot is not None:
+            robot.shutdown()
     if completed and args.log:
         log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
                     monotonic() - started, True, "无",

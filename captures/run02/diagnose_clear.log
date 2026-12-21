@@ -1,0 +1,9 @@
+连接中
+刚连接: error=Error.NO_ERROR ready=True
+调用 get_last_error(clear_after_read=True)
+返回: Error.NO_ERROR
+clear 后: error=Error.NO_ERROR ready=True
+clear 后再读: error=Error.NO_ERROR ready=True
+调用 get_last_error(clear_after_read=False)
+返回: Error.NO_ERROR
+no-clear 后: error=Error.NO_ERROR ready=True

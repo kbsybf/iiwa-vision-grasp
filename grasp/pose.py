@@ -24,6 +24,33 @@ def validate_rigid(matrix, name):
     return array
 
 
+def world_camera_matrix(t_world_texture_camera, t_texture_depth=None):
+    """Return the 4x4 matrix that maps a Depth-frame camera point to World.
+
+    The hand-eye result ``T_world_camera`` is solved on the Texture (colour)
+    image, so its camera frame is the Texture optical frame::
+
+        p_world = T_world_texture_camera @ p_texture
+
+    Perception back-projects depth pixels with Depth intrinsics, so its
+    ``camera_mm`` lives in the Depth optical frame.  Feeding that point
+    straight into the Texture-frame hand-eye matrix is a frame mismatch: on
+    this cell the factory Texture->Depth baseline is ~24 mm translation and
+    ~2.8 deg rotation, which at ~1.2 m working distance is an ~85 mm error.
+
+    ``t_texture_depth`` is the factory Texture->Depth extrinsic
+    (``p_depth = T_texture_depth @ p_texture``).  When supplied, its inverse
+    brings a Depth-frame point back to Texture before the hand-eye transform.
+    It is optional so existing configs without it keep their old behaviour;
+    configs that carry it get the corrected chain.
+    """
+    world_texture = validate_rigid(t_world_texture_camera, "T_world_camera")
+    if t_texture_depth is None:
+        return world_texture
+    texture_depth = validate_rigid(t_texture_depth, "T_texture_depth")
+    return world_texture @ np.linalg.inv(texture_depth)
+
+
 def translate(offset_mm):
     matrix = np.eye(4)
     matrix[:3, 3] = np.asarray(offset_mm, dtype=float)
@@ -113,3 +140,39 @@ def tcp_target(surface_world_mm, yaw_deg, t_grasp_tcp, grasp_depth_mm=0.0):
     if float(np.linalg.norm(t_grasp_tcp[:3, 3])) < 1.0:
         result["warning"] = "T_grasp_tcp 平移接近 0，可能仍是法兰中心，先做工具 TCP 标定"
     return result
+
+
+def tcp_from_tip(tip_world_mm, abc_rad, t_grasp_tcp):
+    """Return T_world_tcp that puts the grasp-frame origin (tool tip) at tip_world_mm.
+
+    Unlike :func:`tcp_target` (which assumes the theoretical top-down tool), this
+    takes the *measured* tool orientation ``abc_rad`` (KUKA A/B/C = ZYX Euler, the
+    same convention as ``pose_from_xyz_abc``).  The field controller is tilted
+    ~27 deg and the real run must command the TCP with that orientation:
+
+        T_world_tcp = T_world_grasp(tip, abc) @ T_grasp_tcp
+
+    so the tip lands where the plan says while the flange pose follows the actual
+    tool orientation.  Never add a second rod-length term: T_grasp_tcp already
+    carries the TCP offset (see 6ada0d3).
+    """
+    tip = np.asarray(tip_world_mm, dtype=float)
+    if tip.shape != (3,) or not np.isfinite(tip).all():
+        raise ValueError("tip_world_mm must be three finite numbers")
+    angles = np.asarray(abc_rad, dtype=float)
+    if angles.shape != (3,) or not np.isfinite(angles).all():
+        raise ValueError("abc_rad must be three finite numbers")
+    t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
+    t_world_grasp = pose_from_xyz_abc(tip, angles)
+    return validate_rigid(t_world_grasp @ t_grasp_tcp, "T_world_tcp")
+
+
+def tip_from_tcp(t_world_tcp, t_grasp_tcp):
+    """World point [mm] of the grasp-frame origin (tool tip) for a commanded TCP pose.
+
+    Inverse of :func:`tcp_from_tip`; used to check where the commanded TCP really
+    puts the tip under the orientation read back from the controller.
+    """
+    t_world_tcp = validate_rigid(t_world_tcp, "T_world_tcp")
+    t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
+    return (t_world_tcp @ np.linalg.inv(t_grasp_tcp))[:3, 3]
