@@ -125,7 +125,8 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 ├── pipeline.py              离线入口：一帧深度 → 候选点 → 位姿 → 序列，输出 JSON
 ├── trials.py                试次台账：CSV 读写与成功率统计
 ├── perception/
-│   └── plush.py             单目标深度感知，全部候选逻辑
+│   ├── plush.py             单目标深度感知，全部候选逻辑
+│   └── surface.py           掩膜内 PCA 闭合轴 yaw / 投影宽度（移植自 RobotVison，仅方向参考）
 ├── grasp/
 │   ├── pose.py              位姿合成、欧拉角、矩阵校验
 │   ├── sequence.py          六步动作序列与节拍估算
@@ -140,7 +141,9 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── move_z_close_libiiwa.py   World Z ±50 mm 自检
 │   ├── grasp_run.py         按流水线 JSON 执行完整抓取
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
-├── tests/                   6 个文件 43 个用例，全部离线
+├── tests/                   全部离线单测（unittest discover -s tests）
+├── RobotVison/              组内交接参考快照（手眼 GUI / 位姿窗口，不接入主链路，见 SOURCE.md）
+├── Fast-RUA/                上游 Fast-RUA 源码快照（仅参考，见 SOURCE.md）
 ├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
 ├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）

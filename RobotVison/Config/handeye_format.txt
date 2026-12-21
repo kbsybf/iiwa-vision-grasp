@@ -1,0 +1,2 @@
+手眼文件需包含 direction="base_from_camera", unit="m", verified=true, matrix=实测4×4刚体矩阵。
+只有完成独立物理误差验证后才能标记verified=true。不要使用单位矩阵或示例数字冒充实际变换。

@@ -6,6 +6,8 @@
 import cv2
 import numpy as np
 
+from perception.surface import closing_axis
+
 
 def rays(shape, intrinsics):
     fx, fy, cx, cy = np.asarray(intrinsics, dtype=float)
@@ -116,10 +118,14 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
     depth_in_roi = np.isfinite(z[y:y+h, x:x+w]) & (z[y:y+h, x:x+w] > 0)
     expected = int(background_in_roi.sum())
     invalid_ratio = 1.0 - float((depth_in_roi & background_in_roi).sum()) / expected if expected else 0.0
-    return {"status": "candidate", "uv_px": [int(u) + ox, int(v) + oy],
-            "camera_mm": (ray[v, u] * depth).tolist(),
-            "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
-            "surface_height_mm": float(np.median(height[target])),
-            "mask_px": int(target.sum()), "roi_invalid_depth_ratio": round(invalid_ratio, 4),
-            "roi_xywh": roi}
+    orientation = closing_axis(target, z, ray)
+    result = {"status": "candidate", "uv_px": [int(u) + ox, int(v) + oy],
+              "camera_mm": (ray[v, u] * depth).tolist(),
+              "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
+              "surface_height_mm": float(np.median(height[target])),
+              "mask_px": int(target.sum()), "roi_invalid_depth_ratio": round(invalid_ratio, 4),
+              "roi_xywh": roi}
+    if orientation is not None:
+        result.update(orientation)
+    return result
 

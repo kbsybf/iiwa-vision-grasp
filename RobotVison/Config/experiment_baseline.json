@@ -1,0 +1,27 @@
+{
+  "version": "factory_baseline_20261204",
+  "device": {
+    "model": "FM851-E2",
+    "serial_number": "207000120550",
+    "firmware_version": "3.11.42"
+  },
+  "sdk_version": "26.1.15_0.3.4-a9bae6f_4.2.33",
+  "intrinsics_mode": "factory_sdk_frame_parameters",
+  "autonomous_intrinsic_calibration_completed": false,
+  "factory_archive": "Config/factory_calibration_baseline_20261204.json",
+  "image_resolution": [
+    1280,
+    960
+  ],
+  "depth_format": "Depth16",
+  "depth_scale_m": 0.001,
+  "alignment_requested": "depth-to-color",
+  "network_backend": "grounding_dino_sam2",
+  "camera_coordinate_definition": "must match current registered image calibration; verify with independent points",
+  "team_translation_unit": "mm",
+  "T_world_camera": null,
+  "T_grasp_tcp": null,
+  "place_mm": null,
+  "yaw_deg": null,
+  "note": "Use per-frame SDK calib_info matching the current image grid; do not replace it with unregistered raw-camera intrinsics. Camera yaw must not be assigned as World yaw without transform."
+}
