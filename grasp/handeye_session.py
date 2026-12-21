@@ -26,6 +26,19 @@ from grasp.handeye import MIN_POSES, evaluate, spread
 from grasp.pose import pose_from_xyz_abc, validate_rigid
 
 REPROJ_WARN_PX = 1.0
+SPLITS = ("train", "validation", "excluded")
+
+
+def _sample_split(sample, index, name=None):
+    """Return the sample split; reject labels the solver would silently treat as train."""
+    split = sample.get("split")
+    if split is None:
+        return "train"
+    if not isinstance(split, str) or split not in SPLITS:
+        ident = name or sample.get("id") or f"第 {index + 1} 个样本"
+        raise ValueError(
+            f"样本 {ident} 的 split 非法：{split!r}，只能是 {'/'.join(SPLITS)}")
+    return split
 
 
 def _finite_numbers(values, count, name):
@@ -96,6 +109,7 @@ def check_session(session):
     poses, seen = [], set()
     for index, sample in enumerate(samples):
         name, t_world_tcp, t_camera_target = sample_to_pose(sample, index)
+        _sample_split(sample, index, name)
         if name in seen:
             raise ValueError(f"样本 id 重复：{name}")
         seen.add(name)
@@ -129,8 +143,12 @@ def to_handeye(session):
     samples = session.get("samples")
     if not isinstance(samples, list):
         raise ValueError("session 需要 samples 列表")
-    active = [sample for sample in samples if isinstance(sample, dict)
-              and sample.get("split") != "excluded"]
+    active = []
+    for index, sample in enumerate(samples):
+        if isinstance(sample, dict):
+            if _sample_split(sample, index, sample.get("id")) == "excluded":
+                continue
+        active.append(sample)
     if len(active) < MIN_POSES:
         raise ValueError(f"至少需要 {MIN_POSES} 个样本，现在只有 {len(active)} 个")
     poses, seen = [], set()

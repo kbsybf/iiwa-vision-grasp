@@ -239,7 +239,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 | 模块 | 作用 |
 | --- | --- |
 | `grasp.board_pose` | 从一张 1280×960 棋盘格图测 `T_camera_target`：图像尺寸必须等于内参分辨率；角点未检出不兜底；板心解到相机后方或重投影 RMS > 2 px 拒绝。输出 4×4 矩阵、`reprojection_rms_px` 与所用棋盘规格 |
-| `grasp.handeye_session` | 采集会话：`--add` 把 `board_pose --out` 的 JSON 和 `read_iiwa` 的 `X,Y,Z,A,B,C` 追加成一条（自动转 `T_world_tcp`）；默认输出进度、旋转覆盖、重投影告警与 `ready`；`--write-handeye` 生成 `grasp.handeye --input` 输入；`--solve` 直接解 |
+| `grasp.handeye_session` | 采集会话：`--add` 把 `board_pose --out` 的 JSON 和 `read_iiwa` 的 `X,Y,Z,A,B,C` 追加成一条（自动转 `T_world_tcp`）；默认输出进度、旋转覆盖、重投影告警与 `ready`；`--write-handeye` 生成 `grasp.handeye --input` 输入；`--solve` 直接解；样本 `split` 仅接受 `train`/`validation`/`excluded`（省略即 `train`），拼错如 `val` 直接报错拒绝，不会被悄悄当训练样本 |
 
 现场采集（建议 12–20 组、至少 6 组；需 ≥3 个不平行旋转轴，单轴相对转角 20–30°）：
 

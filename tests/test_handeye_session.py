@@ -94,6 +94,28 @@ class SessionCheckTests(unittest.TestCase):
         self.assertTrue(report["reprojection_warnings"])
         self.assertIn("p03", report["reprojection_warnings"][0])
 
+    def test_unknown_split_is_rejected_not_silently_trained(self):
+        for bad in ("val", "Validation", "train ", 1, True):
+            session, _ = demo_session(10)
+            session["samples"][0]["split"] = bad
+            with self.subTest(split=bad):
+                with self.assertRaisesRegex(ValueError, "split 非法"):
+                    sess.check_session(session)
+                with self.assertRaisesRegex(ValueError, "split 非法"):
+                    sess.to_handeye(session)
+
+    def test_cli_refuses_bad_split_before_writing_handeye(self):
+        session, _ = demo_session(10)
+        session["samples"][-1]["split"] = "val"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "handeye.json"
+            handeye_path = Path(tmp) / "handeye_input.json"
+            path.write_text(json.dumps(session), encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                sess.main(["--session", str(path), "--write-handeye", str(handeye_path)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertFalse(handeye_path.exists())
+
 
 class SolveRoundTripTests(unittest.TestCase):
     def test_xyz_abc_roundtrip_still_solves_demo_truth(self):
@@ -121,6 +143,13 @@ class SolveRoundTripTests(unittest.TestCase):
         self.assertEqual(report["poses_train"], 12)
         self.assertEqual(report["poses_validation"], 3)
         self.assertTrue(report["acceptance"]["freezable"])
+
+    def test_explicit_train_and_absent_split_stay_train(self):
+        session, _ = demo_session(8)
+        session["samples"][0]["split"] = "train"
+        data = sess.to_handeye(session)
+        self.assertEqual(data["poses"][0]["split"], "train")
+        self.assertNotIn("split", data["poses"][1])
 
 
 class AppendAndCliTests(unittest.TestCase):
