@@ -1,0 +1,11 @@
+出厂内参调试基线：2026-12-04
+1. 原始出厂参数归档在Config/factory_calibration_baseline_20261204.json。
+2. Config/experiment_baseline.json记录使用出厂内参，未完成自主内参标定；手眼、TCP、放置点保持null。
+3. 每次窗口生成会新增team_candidate.json，里面camera_mm为相机坐标毫米；本地grasp.json仍保留米制输出。
+4. team_candidate.json是感知候选交接接口，不是直接下发机器人执行的目标文件。没有手眼和TCP时不会生成plan.steps。
+5. 相机平面方向角只存camera_closing_axis_yaw_rad，不自动填入仓库World yaw_deg。
+6. 后续在仓库位姿层消费candidate并使用真实T_world_camera和T_grasp_tcp；不是把本地JSON直接传给grasp_run.py。
+7. 新功能重启START_POSE_WINDOW.cmd后生效。
+8. 现场下一步：固定相机→桌面放单个浅色木块→生成候选→检查掩膜→检查相机XYZ量级→记录对应样本。
+当前文字检测默认玩偶。木块试验请将检测文字改为a wooden block.；神经模型检测可靠性需现场验证。
+不进行自主内参标定不代表省略手眼与TCP。控制同学提供末端位姿格式、工具编号及TCP测量，才能接入机器人坐标。

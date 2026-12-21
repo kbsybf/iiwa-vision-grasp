@@ -1,0 +1,12 @@
+{
+  "cameras": {
+    "207000120550": {
+      "pixel_format": "PixelFormat.Depth16",
+      "scale_unit_sdk": 1.0,
+      "meters_per_unit": 0.001,
+      "source": "live SDK image.scale_unit()",
+      "unit_definition": "Depth16 raw * SDK scale = millimeters (local Vcamera SDK header)",
+      "geometry_confirmed": false
+    }
+  }
+}
