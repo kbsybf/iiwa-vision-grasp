@@ -25,4 +25,4 @@
 ## 已移植到主链路的部分
 
 - `perception/surface.py`：按 `Scripts/plush_geometry.py` 的规则几何思路重写为毫米制、适配本仓库 `[fx, fy, cx, cy]` 内参的模块（掩膜内 PCA 闭合轴 yaw、投影宽度与可信度），接入 `perception/plush.py` 的候选输出。
-- 神经分割与 GraspNet 仍保持外部工具定位，待手眼外参冻结、进入毛绒阶段后再评估。
+- 神经分割与 GraspNet 仍保持外部工具定位，不进主链路；毛绒阶段的 6-DoF 抓取候选来源已改用 GraspGen（见 `docs/graspgen.md` 与 `grasp/graspgen.py`），其上游源码与权重均未收入本仓库。木块阶段仍以规则几何 + `perception/surface.py` 为唯一路径。

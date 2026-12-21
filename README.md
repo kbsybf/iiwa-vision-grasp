@@ -134,7 +134,8 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── tcp_four_point.py    工具 TCP 四点法解算（12-15 实测）
 │   ├── board_pose.py        棋盘格在相机系的位姿（手眼采集）
 │   ├── handeye_session.py   手眼采集会话：追加/覆盖检查/生成输入
-│   └── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查 + 冻结闸门
+│   ├── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查 + 冻结闸门
+│   └── graspgen.py          GraspGen 6-DoF 候选接入：相机系米制 → T_world_tcp（毛绒阶段）
 ├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
 │   ├── read_iiwa.py         读关节角与法兰位姿
 │   ├── gripper.py           以太网夹爪协议
@@ -144,6 +145,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 ├── tests/                   全部离线单测（unittest discover -s tests）
 ├── RobotVison/              组内交接参考快照（手眼 GUI / 位姿窗口，不接入主链路，见 SOURCE.md）
 ├── Fast-RUA/                上游 Fast-RUA 源码快照（仅参考，见 SOURCE.md）
+├── docs/graspgen.md         GraspGen 候选输入格式、转换公式、云端部署与边界（毛绒阶段）
 ├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
 ├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
@@ -286,6 +288,23 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 
 木块阶段用块顶点当独立点，精度验证会扎实得多——这是先做木块的另一个价值。
 
+### grasp/graspgen.py — GraspGen 6-DoF 候选接入（毛绒阶段，默认不启用）
+
+把云端 GraspGen ZMQ 服务导出的候选 JSON（相机系、米）转成本仓库的 `T_world_tcp`，供 `grasp.sequence.plan` 使用。上游约定：4×4 位姿是夹爪 base link、+Z 接近、+X 闭合、base→指尖 = `depth`；本仓库抓取系 Y 为两指张开方向，所以先 `@ translate(0,0,depth) @ Rz(-90° + yaw_offset)` 再走 `T_world_camera → T_grasp_tcp`。不加载模型、不依赖 torch/pyzmq；完整格式、云端启动与未做项见 `docs/graspgen.md`。
+
+| 函数 | 作用 |
+| --- | --- |
+| `parse_result(data)` | 严格校验导出 JSON：`source=graspgen`、`frame=camera_depth_optical`、`unit=m`、`gripper.depth_m>0`、`grasps` 与 `confidences` 等长且为刚体 / [0,1]；米换算成 mm |
+| `to_targets(data, config, policy)` | 主函数。缺 `T_world_camera` / `T_grasp_tcp` 分别 `blocked/no_extrinsics`、`blocked/tcp_uncalibrated`；过滤置信度与顶抓倾角（默认 ≤15°），按置信度排序取前 K；挂 `T_grasp_tcp` 近零与夹爪 `depth` 与实测不符的警告 |
+| `demo_data()` | 合成 GraspGen 导出（未接真实模型），供 `--demo` 与单测 |
+
+```
+.venv/Scripts/python -m grasp.graspgen --demo --with-plan
+.venv/Scripts/python -m grasp.graspgen --input result.json --config examples/demo_config.json --with-plan
+```
+
+**边界**：这是候选转换与筛选，不是模型推理；桌面间隙、手指碰撞、可达性、逐候选宽度与夹爪实测几何均未校核，真实输出与真机表现未经验证。
+
 ### Code/robot/libiiwa/ — 执行层
 
 前三个是联调包原脚本，**一个字节没改**；`grasp_run.py` 是新增的唯一执行入口。
@@ -423,6 +442,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 | 运动 | LIN 为主，PTP 转移段按需引入 | 直线轨迹可预测、到位判定可靠；PTP 需重新验证路径 |
 | 感知 | RANSAC 去平面 + 空桌背景差分，ROI 动态生成，Z 取局部中值 | 单目标固定相机，几何条件足够；不引入神经网络 |
 | 抓取点 | 距离变换 + 形态学 + 局部深度方差评分 | 可解释、可调参，失败时能定位是哪个约束没满足 |
+| 抓取候选（毛绒阶段） | GraspGen 6-DoF（NVIDIA，云端 GPU ZMQ 服务；本仓库只做候选转换与过滤） | 官方开源权重、多候选可排序；与规则几何互补但不替换，木块阶段不启用；上游源码为 NVIDIA License，见 `docs/graspgen.md` |
 | 夹持 | 以太网夹爪，开度可回读；按目标硬度选开度 | 协议支持任意 0–100，改第 9 字节即可 |
 | 标定 | Eye-to-Hand，20–30 组多样位姿，独立点复核；工具 TCP 单独标定 | 手外固定相机外参稳定；TCP 未标定会造成系统性偏差 |
 | 架构 | 执行层三个已验证脚本不动 + 感知/位姿/序列/台账四层新增 | 已验证的部分不加复杂度，只补缺口 |

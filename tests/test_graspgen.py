@@ -1,0 +1,230 @@
+"""GraspGen 候选接入离线测试：合成候选验证坐标基准、过滤与闸门；不连模型与机器人。"""
+import contextlib
+import copy
+import io
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from grasp.graspgen import DEMO_CONFIG, demo_data, main, parse_result, to_targets
+from grasp.pose import euler_zyx, translate, validate_rigid
+
+
+class ParseResultTests(unittest.TestCase):
+    def test_demo_export_parses_and_converts_metres_to_mm(self):
+        parsed = parse_result(demo_data())
+        self.assertEqual(parsed["grasps_mm"].shape, (4, 4, 4))
+        np.testing.assert_allclose(parsed["confidences"], [0.81, 0.92, 0.88, 0.20])
+        self.assertEqual(parsed["gripper"]["name"], "robotiq_2f_140")
+        self.assertAlmostEqual(parsed["gripper"]["depth_mm"], 195.0)
+        self.assertAlmostEqual(parsed["gripper"]["max_opening_mm"], 136.0)
+        np.testing.assert_allclose(parsed["grasps_mm"][0][:3, 3], [50.0, 20.0, 600.0])
+
+    def test_rejects_other_source_wrong_unit_and_wrong_frame(self):
+        for key, value, message in (("source", "graspnet", "source"),
+                                    ("unit", "mm", "unit"),
+                                    ("frame", "camera_optical", "frame")):
+            data = demo_data()
+            data[key] = value
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, message):
+                parse_result(data)
+
+    def test_rejects_length_mismatch_and_out_of_range_confidence(self):
+        data = demo_data()
+        data["confidences"].pop()
+        with self.assertRaisesRegex(ValueError, "equal length"):
+            parse_result(data)
+        data = demo_data()
+        data["confidences"][0] = 1.2
+        with self.assertRaisesRegex(ValueError, r"\[0, 1\]"):
+            parse_result(data)
+
+    def test_rejects_non_rigid_grasp(self):
+        data = demo_data()
+        data["grasps"][0][0][0] += 0.1
+        with self.assertRaisesRegex(ValueError, r"grasps\[0\]"):
+            parse_result(data)
+
+    def test_requires_positive_gripper_depth(self):
+        data = demo_data()
+        data["gripper"]["depth_m"] = 0.0
+        with self.assertRaisesRegex(ValueError, "depth_m"):
+            parse_result(data)
+
+
+class ToTargetsTests(unittest.TestCase):
+    def test_top_down_candidate_maps_closing_axis_to_tool_y(self):
+        result = to_targets(demo_data(), DEMO_CONFIG)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["accepted"], 2)
+        self.assertEqual(result["rejected"], {"confidence": 1, "tilt": 1, "max_candidates": 0})
+        self.assertEqual(result["warnings"], [])
+        # 按置信度降序：index 1 (0.92) 在 index 0 (0.81) 前面。
+        self.assertEqual([c["grasp_index"] for c in result["candidates"]], [1, 0])
+
+        candidate = next(c for c in result["candidates"] if c["grasp_index"] == 0)
+        grasp = np.asarray(candidate["T_world_grasp"])
+        tcp = np.asarray(candidate["T_world_tcp"])
+        np.testing.assert_allclose(grasp[:3, 3], [50.0, -20.0, 105.0], atol=1e-9)
+        np.testing.assert_allclose(grasp[:3, 2], [0.0, 0.0, -1.0], atol=1e-12)
+        # GraspGen 的 +X（闭合方向）落在本仓库抓取系的 Y 轴上，yaw_offset=0 时指向 World X。
+        np.testing.assert_allclose(grasp[:3, 1], [1.0, 0.0, 0.0], atol=1e-12)
+        np.testing.assert_allclose(tcp[:3, 3], [47.0013, -19.4235, 305.4494], atol=1e-6)
+        self.assertAlmostEqual(candidate["tilt_deg"], 0.0, places=9)
+        np.testing.assert_allclose(candidate["xyz_m"], tcp[:3, 3] / 1000.0)
+        np.testing.assert_allclose(candidate["abc_rad"], euler_zyx(tcp[:3, :3]), atol=1e-12)
+        validate_rigid(candidate["T_world_tcp"], "T_world_tcp")
+
+    def test_rotated_grasp_stays_top_down_and_turns_fingers(self):
+        result = to_targets(demo_data(), DEMO_CONFIG)
+        candidate = next(c for c in result["candidates"] if c["grasp_index"] == 1)
+        grasp = np.asarray(candidate["T_world_grasp"])
+        np.testing.assert_allclose(grasp[:3, 2], [0.0, 0.0, -1.0], atol=1e-12)
+        # 相机系里闭合轴绕接近轴转 90°，World 里两指张开方向从 +X 转到 -Y。
+        np.testing.assert_allclose(grasp[:3, 1], [0.0, -1.0, 0.0], atol=1e-12)
+        self.assertAlmostEqual(candidate["tilt_deg"], 0.0, places=9)
+
+    def test_tilted_and_low_confidence_candidates_removed(self):
+        result = to_targets(demo_data(), DEMO_CONFIG)
+        kept = {c["grasp_index"] for c in result["candidates"]}
+        self.assertEqual(kept, {0, 1})
+        tilted = to_targets(demo_data(), DEMO_CONFIG, {"min_confidence": 0.0})
+        self.assertEqual(tilted["accepted"], 3)
+        self.assertEqual(tilted["rejected"]["tilt"], 1)
+
+    def test_yaw_offset_rotates_about_approach_only(self):
+        base = to_targets(demo_data(), DEMO_CONFIG)["candidates"][0]
+        rolled = to_targets(demo_data(), DEMO_CONFIG, {"yaw_offset_deg": 90.0})["candidates"][0]
+        g0 = np.asarray(base["T_world_grasp"])
+        g1 = np.asarray(rolled["T_world_grasp"])
+        np.testing.assert_allclose(g1[:3, 3], g0[:3, 3], atol=1e-9)
+        self.assertAlmostEqual(rolled["tilt_deg"], 0.0, places=9)
+        rz90 = np.eye(4)
+        rz90[:3, :3] = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+        np.testing.assert_allclose(g1[:3, :3], (g0 @ rz90)[:3, :3], atol=1e-12)
+
+    def test_max_candidates_truncates_by_confidence(self):
+        result = to_targets(demo_data(), DEMO_CONFIG, {"max_candidates": 1})
+        self.assertEqual(result["accepted"], 1)
+        self.assertEqual(result["rejected"]["max_candidates"], 1)
+        self.assertEqual(result["candidates"][0]["grasp_index"], 1)
+
+    def test_missing_extrinsics_and_tcp_blocked(self):
+        config = dict(DEMO_CONFIG)
+        config.pop("T_world_camera")
+        blocked = to_targets(demo_data(), config)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["reason"], "no_extrinsics")
+        self.assertEqual(blocked["candidates"], [])
+        config = dict(DEMO_CONFIG)
+        config.pop("T_grasp_tcp")
+        blocked = to_targets(demo_data(), config)
+        self.assertEqual(blocked["status"], "blocked")
+        self.assertEqual(blocked["reason"], "tcp_uncalibrated")
+
+    def test_texture_depth_is_folded_like_world_camera_matrix(self):
+        angle = 0.05
+        t_texture_depth = translate([24.0, 0.0, -0.3])
+        t_texture_depth[:3, :3] = [[math.cos(angle), -math.sin(angle), 0.0],
+                                   [math.sin(angle), math.cos(angle), 0.0],
+                                   [0.0, 0.0, 1.0]]
+        t_world_texture = np.asarray(DEMO_CONFIG["T_world_camera"], dtype=float)
+        with_depth = {"T_world_camera": t_world_texture.tolist(),
+                      "T_texture_depth": t_texture_depth.tolist(),
+                      "T_grasp_tcp": DEMO_CONFIG["T_grasp_tcp"]}
+        depth_aligned = {"T_world_camera": (t_world_texture @ np.linalg.inv(t_texture_depth)).tolist(),
+                         "T_grasp_tcp": DEMO_CONFIG["T_grasp_tcp"]}
+        first = to_targets(demo_data(), with_depth)["candidates"]
+        second = to_targets(demo_data(), depth_aligned)["candidates"]
+        self.assertEqual(len(first), len(second))
+        for a, b in zip(first, second):
+            np.testing.assert_allclose(a["T_world_tcp"], b["T_world_tcp"], atol=1e-6)
+
+    def test_depth_mismatch_warns_about_contact_offset(self):
+        data = demo_data()
+        data["gripper"]["depth_m"] = 0.105
+        result = to_targets(data, DEMO_CONFIG)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(len(result["warnings"]), 1)
+        self.assertIn("105.0", result["warnings"][0])
+        self.assertIn("实测接触点距离", result["warnings"][0])
+
+    def test_zero_translation_tcp_is_flagged(self):
+        result = to_targets(demo_data(), {"T_world_camera": DEMO_CONFIG["T_world_camera"],
+                                          "T_grasp_tcp": np.eye(4).tolist()})
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("法兰中心", result["warnings"][0])
+
+    def test_policy_rejects_unknown_keys_and_bad_values(self):
+        for bad in ({"max_tilt": 10.0}, {"max_tilt_deg": -1.0}, {"min_confidence": 2.0},
+                    {"max_candidates": 0}, {"max_candidates": True},
+                    {"yaw_offset_deg": float("nan")}, {"depth_mismatch_warn_mm": -1.0}):
+            with self.subTest(policy=bad), self.assertRaises(ValueError):
+                to_targets(demo_data(), DEMO_CONFIG, bad)
+
+    def test_input_data_not_mutated(self):
+        data = demo_data()
+        snapshot = copy.deepcopy(data)
+        to_targets(data, DEMO_CONFIG)
+        self.assertEqual(data, snapshot)
+
+
+class CliTests(unittest.TestCase):
+    def run_main(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(argv)
+        except SystemExit as exit_error:
+            code = exit_error.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_cli_demo_outputs_json_and_plan(self):
+        code, out, _ = self.run_main(["--demo", "--with-plan"])
+        self.assertEqual(code, 0)
+        result = json.loads(out)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["accepted"], 2)
+        names = [step["name"] for step in result["plan"]["steps"]]
+        self.assertEqual(names, ["pre_grasp", "descend", "close", "lift"])
+        self.assertFalse(result["plan"]["complete"])
+
+    def test_cli_input_with_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp) / "graspgen_result.json"
+            config_file = Path(tmp) / "config.json"
+            result_file.write_text(json.dumps(demo_data()), encoding="utf-8")
+            config_file.write_text(json.dumps(DEMO_CONFIG), encoding="utf-8")
+            code, out, _ = self.run_main(["--input", str(result_file), "--config", str(config_file)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["accepted"], 2)
+
+    def test_cli_input_requires_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp) / "graspgen_result.json"
+            result_file.write_text(json.dumps(demo_data()), encoding="utf-8")
+            code, _, err = self.run_main(["--input", str(result_file)])
+        self.assertEqual(code, 2)
+        self.assertIn("--config", err)
+
+    def test_cli_rejects_millimetre_unit(self):
+        data = demo_data()
+        data["unit"] = "mm"
+        with tempfile.TemporaryDirectory() as tmp:
+            result_file = Path(tmp) / "graspgen_result.json"
+            config_file = Path(tmp) / "config.json"
+            result_file.write_text(json.dumps(data), encoding="utf-8")
+            config_file.write_text(json.dumps(DEMO_CONFIG), encoding="utf-8")
+            code, _, err = self.run_main(["--input", str(result_file), "--config", str(config_file)])
+        self.assertEqual(code, 2)
+        self.assertIn("unit must be 'm'", err)
+
+
+if __name__ == "__main__":
+    unittest.main()
