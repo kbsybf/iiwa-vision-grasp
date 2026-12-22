@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from grasp.graspgen import DEMO_CONFIG, demo_data, main, parse_result, to_targets
-from grasp.pose import euler_zyx, translate, validate_rigid
+from grasp.pose import euler_zyx, translate, validate_rigid, world_camera_matrix
 
 
 class ParseResultTests(unittest.TestCase):
@@ -144,6 +144,26 @@ class ToTargetsTests(unittest.TestCase):
         self.assertEqual(len(first), len(second))
         for a, b in zip(first, second):
             np.testing.assert_allclose(a["T_world_tcp"], b["T_world_tcp"], atol=1e-6)
+
+    def test_prefolded_depth_matrix_with_baseline_double_folds(self):
+        # 配置 T_world_camera 是 Texture 系手眼外参；把已折好的 Depth→World 再配
+        # T_texture_depth 会把基线逆变换乘两次。锁定这个坑的后果，防止有人“好心”
+        # 让 to_targets 自动识别/兼容预折叠矩阵而引入 20-85 mm 系统偏移。
+        angle = 0.05
+        t_texture_depth = translate([24.0, 0.0, -0.3])
+        t_texture_depth[:3, :3] = [[math.cos(angle), -math.sin(angle), 0.0],
+                                   [math.sin(angle), math.cos(angle), 0.0],
+                                   [0.0, 0.0, 1.0]]
+        t_world_texture = np.asarray(DEMO_CONFIG["T_world_camera"], dtype=float)
+        t_world_depth = world_camera_matrix(t_world_texture, t_texture_depth)
+        base = {"T_texture_depth": t_texture_depth.tolist(),
+                "T_grasp_tcp": DEMO_CONFIG["T_grasp_tcp"]}
+        correct = to_targets(demo_data(), dict(base, T_world_camera=t_world_texture.tolist()))
+        double_folded = to_targets(demo_data(), dict(base, T_world_camera=t_world_depth.tolist()))
+        shifts = [np.linalg.norm(np.asarray(a["xyz_mm"]) - np.asarray(b["xyz_mm"]))
+                  for a, b in zip(correct["candidates"], double_folded["candidates"])]
+        self.assertEqual(len(shifts), 2)
+        self.assertGreater(min(shifts), 20.0)
 
     def test_depth_mismatch_warns_about_contact_offset(self):
         data = demo_data()

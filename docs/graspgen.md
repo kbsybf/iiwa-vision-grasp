@@ -19,12 +19,16 @@ P (GraspGen 4x4，相机系，米；夹爪 base link，+Z 接近，+X 闭合，b
     │  @ translate(0, 0, depth_mm) @ Rz(-90° + yaw_offset_deg)
     ▼
 T_camera_grasp（本仓库抓取系：原点在指尖，+Z 接近，Y 为两指张开方向）
-    │  @ T_world_camera（Depth→World；world_camera_matrix 已折入 T_texture_depth）
+    │  @ world_camera_matrix(T_world_camera, T_texture_depth)   # Depth→World 有效矩阵
     │  @ T_grasp_tcp（实测）
     ▼
 T_world_tcp → grasp.sequence.plan
 ```
 
+- 坐标约定（与 `pipeline.py` / `examples/demo_config.json` 一致）：
+  - 配置里的 `T_world_camera` 是 **Texture 系**（手眼标定板图像）解出的 Texture→World 外参，不是已经折好的 Depth→World。
+  - `T_texture_depth` 是出厂 Texture→Depth（`p_depth = T_texture_depth @ p_texture`）；代码把它折入为 `T_world_camera @ inv(T_texture_depth)`，把 Depth 点云对齐到 Texture 后再变 World。
+  - **不要把已经折好的 Depth→World 填进 `T_world_camera` 又保留 `T_texture_depth`**：基线逆变换会被乘两次，本机出厂基线下 0.65 m 处偏约 55 mm、1.25 m 处偏约 85 mm。只有手眼本身在 Depth 系求解且配置不提供 `T_texture_depth` 时，才直接填 Depth→World 矩阵。
 - 两个必踩的坑：
   1. **不要照抄上游 `client-server/graspgen_client.py` 里的 `xyz -= xyz.mean(axis=0)`**：它把点云平移到质心再发，返回的候选也就在质心系；服务端内部自己会中心化并在输出时加回均值。我们直接发相机系原始点云（米），返回的候选就在同一相机系。
   2. 上游按**米**训练（夹爪 width/depth 都是米）；发毫米会让模型看到的物体放大 1000 倍。
