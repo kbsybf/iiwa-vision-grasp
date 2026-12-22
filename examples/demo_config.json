@@ -2,11 +2,11 @@
   "_note": "用 --config 覆盖 pipeline.py --demo 的默认配置。三处 null 必须换成实测值，否则链路停在对应的检查点。",
   "_depth_scale_mm": "相机原始深度值到 mm 的乘数（图漾是 DepthScaleUnit）。SDK 已输出毫米就填 1.0，0.1mm 码值填 0.1；缺这个字段 pipeline 会停在 no_depth_scale",
   "depth_scale_mm": 1.0,
-  "_T_world_camera": "相机系到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-15 15:xx 按用户授权临时填入 provisional 结果，来源 D:/RobotVison/.../20261215_170426_101178/handeye_result.json，status=provisional_needs_validation、validation=0、robot_executable=false、train max_corner_error=25.45mm（超 20mm 目标）。仅供试识别，不得据此直接下发抓取；补 validation 与独立点验证后必须重填。",
+  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-22 15:43 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261222_152310_777874/Results/20261222_154350_992423/handeye_result.json（status=validation_consistent，10 train 残差均值 3.82/最大 6.50 mm，3 validation 残差均值 11.66/最大 15.83 mm，robot_executable=false）。会话原数据审校：152507 角点编号 rot90(k=1)、152546 与 154243 的 C 角漏负号（原始留存 sample_orig_*.json）；面板读数均为 World。注意：与 12-15 provisional 相比平移约 80 mm、旋转约 5.4°，尚未做独立点(<20/<25 mm)或实抓物理核对，14:35 旧外参曾实抓成功；写入后若实抓异常，回滚本字段到 12-15 provisional 或 git 还原。",
   "T_world_camera": [
-    [0.99689852659996, -0.03494653319457519, 0.07051288875454023, -158.04851476535418],
-    [0.054460639327236784, -0.34045081071026095, -0.9386838041911639, 1507.3327461890665],
-    [0.056809914864382166, 0.9396126783437985, -0.33749170103677384, 831.607375061613],
+    [0.9947177741812461, -0.04279822725144314, 0.09329984711693896, -176.74671567224567],
+    [0.06608568506233575, -0.42848711404297457, -0.9011278906620106, 1427.7464483362828],
+    [0.07854445847895408, 0.9025337139648898, -0.4233953981788086, 810.526835854231],
     [0.0, 0.0, 0.0, 1.0]
   ],
   "_T_texture_depth": "出厂 Texture→Depth 外参 (p_depth = T @ p_texture)，来源 D:/RobotVison/RobotVison/Config/factory_calibration_baseline_20261204.json 的 sensors.Texture.extrinsic_sdk。手眼 T_world_camera 在 Texture 系求解，感知点云在 Depth 系反投影；pipeline 用 inv(T_texture_depth) 对齐，修正约 85mm 系统误差。单位 mm。删除此字段会退回错误的相机系混用。",
