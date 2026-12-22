@@ -3,7 +3,8 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from grasp.pose import tcp_target, validate_rigid, world_camera_matrix
+from grasp.pose import (tcp_from_surface, tcp_from_tip, tcp_target,
+                        validate_rigid, world_camera_matrix)
 from grasp.sequence import plan
 from perception.plush import candidate
 
@@ -27,10 +28,32 @@ def _grasp(result, config):
         result["grasp"] = {"status": "blocked", "reason": "tcp_uncalibrated",
                            "detail": "先按 KUKA 流程测工具 TCP，填入 T_grasp_tcp"}
         return result
-    pose = tcp_target(surface, config.get("yaw_deg", 0.0), config["T_grasp_tcp"],
-                      config.get("grasp_depth_mm", 0.0))
+    tool_abc = config.get("tool_abc_rad")
+    place_tcp = None
+    if tool_abc is None:
+        pose = tcp_target(surface, config.get("yaw_deg", 0.0), config["T_grasp_tcp"],
+                          config.get("grasp_depth_mm", 0.0))
+    else:
+        # 实测姿态模式：现场工具是 27° 倾斜，plan 必须带真实 A/B/C 才不会被
+        # grasp_run 的起点姿态闸门拒绝，也不会把垂直姿态的路径当成已验证路径。
+        pose = tcp_from_surface(surface, tool_abc, config["T_grasp_tcp"],
+                                config.get("grasp_depth_mm", 0.0))
+        pose.setdefault("warnings", [])
+        if config.get("yaw_deg") not in (None, 0.0):
+            pose["warnings"].append(
+                "yaw_deg 在实测 tool_abc_rad 模式下被忽略，朝向由 A/B/C 决定")
+        # place_mm 是方块底面落点；尖端要抬到落点+方块高，再按实测姿态换 TCP。
+        place = config.get("place_mm")
+        if place is not None:
+            height = result.get("surface_height_mm")
+            if height is None:
+                raise ValueError("tool_abc_rad 模式下放件需要 surface_height_mm")
+            tip = np.asarray(place, dtype=float) + np.array([0.0, 0.0, float(height)])
+            place_tcp = tcp_from_tip(tip, tool_abc, config["T_grasp_tcp"])[:3, 3].tolist()
+            pose["place_tcp_mm"] = place_tcp
     result["grasp"] = {"status": "ok", **pose}
-    result["plan"] = plan(pose["T_world_tcp"], config.get("place_mm"), config.get("plan"))
+    result["plan"] = plan(pose["T_world_tcp"], config.get("place_mm"), config.get("plan"),
+                          place_tcp_mm=place_tcp)
     return result
 
 

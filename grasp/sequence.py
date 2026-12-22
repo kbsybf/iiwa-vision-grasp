@@ -64,8 +64,11 @@ def _phase(name, seconds, basis):
             "basis": basis}
 
 
-def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None):
+def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_mm=None):
     """Return the step list. Without place_mm the sequence stops after the lift.
+
+    place_tcp_mm 会给定时作为 transfer 下发的 TCP 目标，place_mm 继续只表示落点
+    元数据。旧调用不给 place_tcp_mm 时仍把 place_mm 当 TCP 目标，行为不变。
 
     from_pose_mm 是"按下采图那一刻"的 TCP 位置（World，mm）。给了才计入空行程；
     不给就把这一相位记为待实测——不能按 0 秒算，否则验收口径被系统性低估。
@@ -86,7 +89,13 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None):
         if place.shape != (3,) or not np.isfinite(place).all():
             raise ValueError("place_mm must be three finite numbers")
         target = t_world_tcp.copy()
-        target[:3, 3] = place
+        if place_tcp_mm is None:
+            target[:3, 3] = place
+        else:
+            tcp_goal = np.asarray(place_tcp_mm, dtype=float)
+            if tcp_goal.shape != (3,) or not np.isfinite(tcp_goal).all():
+                raise ValueError("place_tcp_mm must be three finite numbers")
+            target[:3, 3] = tcp_goal
         steps.append(_step("transfer", target, params["transfer_mm_s"], params["transfer_motion"]))
         steps.append(_step("open", None, motion="gripper", gripper_percent=params["open_percent"]))
 

@@ -4,7 +4,7 @@
 
 **渐进路线**：先抓形状规则的小木块，把链路、手眼和 TCP 精度打透；再升级到毛绒玩偶，处理柔性变形与深度缺失。两阶段共用同一套代码，只换阈值和验收重点。
 
-**当前定位**：执行层已在实机跑通，视觉、位姿、序列三层离线可跑且接口已接上，中间只差两个实测值——手眼外参与工具 TCP。这两个值补上之前，流水线不会输出机器人目标。
+**当前定位**：执行层已在实机跑通，视觉、位姿、序列三层离线可跑；工具 TCP 已实测，主链路已支持按实测 `tool_abc_rad` 生成 27° 倾斜姿态的 plan（否则起点姿态闸门会拒绝），手眼外参仍是 provisional、未过 validation 闸门。12-22 已用临时脚本完成一次抓放程序闭环，但无试次 CSV、无独立点误差，不作为验收通过。
 
 - 机器人：KUKA LBR iiwa 14 R820，Sunrise.OS 1.16.1.9
 - 上位机：Windows + Python 3.12，libiiwa + SmartServo，监听端口 12225
@@ -83,11 +83,11 @@
 
 ### 离线已完成
 
-感知（平面拟合 + 背景差分 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计、独立点误差评估。33 个测试全部离线，不连机器人。
+感知（平面拟合 + 背景差分 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计、独立点误差评估，以及实测姿态模式（`tool_abc_rad` → TCP 与序列）。306 个测试全部离线，不连机器人。
 
 ### 待建设
 
-相机内参与手眼外参标定、工具 TCP 标定、实拍帧参数整定、上机联调、连续 30 次统计、木块 yaw 自动对齐、交付材料。
+手眼 validation 与独立点复核（外参仍 provisional）、实拍帧参数整定、试次 CSV 与连续 30 次统计、指定放置位关节重规划、木块 yaw 自动对齐、交付材料。
 
 ---
 
@@ -128,8 +128,8 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── plush.py             单目标深度感知，全部候选逻辑
 │   └── surface.py           掩膜内 PCA 闭合轴 yaw / 投影宽度（移植自 RobotVison，仅方向参考）
 ├── grasp/
-│   ├── pose.py              位姿合成、欧拉角、矩阵校验
-│   ├── sequence.py          六步动作序列与节拍估算
+│   ├── pose.py              位姿合成、欧拉角、矩阵校验、实测姿态 TCP 反算
+│   ├── sequence.py          六步动作序列与节拍估算（place_tcp_mm 覆盖）
 │   ├── calibration.py       独立点毫米误差与验收判定
 │   ├── tcp_four_point.py    工具 TCP 四点法解算（12-15 实测）
 │   ├── board_pose.py        棋盘格在相机系的位姿（手眼采集）
@@ -146,7 +146,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 ├── RobotVison/              组内交接参考快照（手眼 GUI / 位姿窗口，不接入主链路，见 SOURCE.md）
 ├── Fast-RUA/                上游 Fast-RUA 源码快照（仅参考，见 SOURCE.md）
 ├── docs/graspgen.md         GraspGen 候选输入格式、转换公式、云端部署与边界（毛绒阶段）
-├── examples/demo_config.json   配置骨架，三处 null 必须换实测值
+├── examples/demo_config.json   配置骨架：工具 TCP 与实测 ABC 已填，手眼外参仍 provisional
 ├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
@@ -159,7 +159,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 | 函数 | 作用 |
 | --- | --- |
 | `replay(bg, current, config)` | 主函数。`config` 带内参、阈值、外参、TCP、放置位 |
-| `_grasp(result, config)` | 加 World 表面点与 `T_world_tcp`；无候选、缺外参、缺 TCP 分别标 `no_candidate`、`no_extrinsics`、`tcp_uncalibrated`，都不出目标 |
+| `_grasp(result, config)` | 加 World 表面点与 `T_world_tcp`；有 `tool_abc_rad` 时按实测姿态反算抓取/放置 TCP，否则沿用垂直顶抓；无候选、缺外参、缺 TCP 分别标 `no_candidate`、`no_extrinsics`、`tcp_uncalibrated`，都不出目标 |
 | `demo()` | 合成 65×81 深度帧：桌面 700 mm + 椭圆目标 650 mm + 4 mm 起伏小面 |
 
 能不能出目标只由 `grasp.status` 表达，只有 `ok` 才带 `plan`。不要在这里加「用默认值兜底」的分支——那会把未标定的数字送进实机。
@@ -205,7 +205,9 @@ CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_m
 | `validate_rigid(matrix, name)` | 4×4 合法性：有限、底行 `0 0 0 1`、旋转正交、右手 |
 | `tool_rotation(yaw_deg)` | 顶抓姿态：工具 Z 轴朝 World −Z，绕 World Z 转 `yaw_deg` |
 | `euler_zyx(rotation)` | 转 KUKA A/B/C。内禀 ZYX，等价 `Rotation.from_euler("ZYX")`；含万向锁分支与重建校验 |
-| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 主函数（理论顶抓姿态：工具 Z 朝下） |
+| `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 理论顶抓姿态：工具 Z 朝下 |
+| `approach_from_abc(abc)` | 实测 A/B/C 对应的抓取系 +Z（接近方向） |
+| `tcp_from_surface(surface, abc, t_grasp_tcp, depth)` | 实测姿态主函数：表面点沿接近方向下压 depth 得尖端，再按 abc 反算 TCP |
 | `tcp_from_tip(tip, abc, t_grasp_tcp)` | 实测姿态补偿：给定尖端落点与当前 A/B/C，返回 `T_world_tcp`（现场 27° 倾斜工具用这个） |
 | `tip_from_tcp(t_world_tcp, t_grasp_tcp)` | 上式的逆：由 TCP 位姿反推尖端落点，用于下降到位后的独立核对 |
 
@@ -218,6 +220,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 - `T_grasp_tcp`：抓取系 → 控制柜 TCP。**必须实测**。工具数据还停在法兰（`/Tcp1` 与 `Gripper (Root)` 重合）时它等于 `translate(0,0,-L)`，L 是 Tcp1 系下接触点到原点的距离（12-15 四点法实测 `p≈(-0.58, 3.00, 200.45) mm`，已填入 `examples/demo_config.json`），漏掉就是同量级系统偏差，直接击穿 20 mm 指标。
 - `grasp_depth_mm`：TCP 越过表面点的深度，正值表示继续下压。
 - 顶抓且 `yaw_deg=0` 时解为 `A=0, B=0, C=π`；`yaw_deg` 直接进 A。
+- 配置填 `tool_abc_rad` 后主链路走 `tcp_from_surface`：下压方向由该 A/B/C 决定，`yaw_deg` 被忽略；`plan.steps[].abc_rad` 保持实测姿态，`grasp_run` 的 5° 起点闸门按它判定。
 
 `T_grasp_tcp` 传 `None` 抛异常；平移接近 0 时在结果里挂 `warning`——那基本意味着没标定，仍是法兰中心。
 
@@ -276,7 +279,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 | `close_percent` / `open_percent` | 0 / 100 | 夹爪开度；木块 0% 起步，玩偶试中间值 |
 | `transfer_motion` | `lin` | 改 `ptp` 会挂「PTP 未实机验证」警告 |
 
-步骤字段：`name`、`motion`（`lin`/`ptp`/`gripper`）、`target_mm`、`abc_rad`、`speed_mm_s`；夹爪步骤只有 `gripper_percent`。给 `place_mm` 才生成 `transfer` + `open`，否则序列止于 `lift`。
+步骤字段：`name`、`motion`（`lin`/`ptp`/`gripper`）、`target_mm`、`abc_rad`、`speed_mm_s`；夹爪步骤只有 `gripper_percent`。给 `place_mm` 才生成 `transfer` + `open`，否则序列止于 `lift`。`place_mm` 是方块底面落点，不是 TCP；实测姿态模式下 pipeline 会传入 `place_tcp_mm`（底面点 + 方块高 + 工具补偿反算），`transfer` 下发该 TCP，旧调用不给时仍把 `place_mm` 直接当 TCP。
 
 `estimated_s` 是序列内各段距离/速度加夹爪稳定时间，**不含**从当前位姿到预抓点的空行程。
 
@@ -481,7 +484,7 @@ python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..
 | # | 问题 | 未确认时的默认 |
 | --- | --- | --- |
 | 1 | 联调包的 iiwa 14 R820 是否就是本项目机器人 | 按是处理，现场核对铭牌 |
-| 2 | 工具 TCP 是否已另行标定 | 按未标定处理，D1 先测 |
+| 2 | 工具 TCP 是否已另行标定 | 12-15 四点法已实测并填入 `T_grasp_tcp`；绕 Z 安装角由 `tool_abc_rad` 现场确认 |
 | 3 | 木块尺寸与材质（浅色亚光为宜） | 按 50 mm 立方、浅色处理 |
 | 4 | 玩偶尺寸、颜色、重量 | 按 200 mm / 300 g、浅色处理 |
 | 5 | SmartServo 授权是否到位 | 按已授权处理（联调已跑通） |

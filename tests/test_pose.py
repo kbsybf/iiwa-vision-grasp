@@ -2,7 +2,8 @@ import unittest
 
 import numpy as np
 
-from grasp.pose import euler_zyx, pose_from_xyz_abc, tcp_target, tool_rotation, translate, validate_rigid
+from grasp.pose import (approach_from_abc, euler_zyx, pose_from_xyz_abc, tcp_from_surface,
+                        tcp_target, tip_from_tcp, tool_rotation, translate, validate_rigid)
 
 
 def grasp_frame(distance_mm=50.0):
@@ -56,6 +57,40 @@ class PoseTests(unittest.TestCase):
             validate_rigid(np.zeros((4, 4)), "T")
         with self.assertRaises(ValueError):
             validate_rigid(None, "T")
+
+    def test_measured_top_down_matches_tcp_target(self):
+        tool = grasp_frame(50)
+        abc = euler_zyx(tool_rotation(35))
+        got = tcp_from_surface([100, 200, 300], abc, tool, 12.0)
+        ref = tcp_target([100, 200, 300], 35.0, tool, 12.0)
+        np.testing.assert_allclose(got["T_world_tcp"], ref["T_world_tcp"], atol=1e-9)
+        np.testing.assert_allclose(got["abc_rad"], ref["abc_rad"], atol=1e-9)
+
+    def test_measured_depth_follows_tool_axis(self):
+        tool = grasp_frame(50)
+        abc = np.array([-2.278, 0.471, -3.105])
+        surface = np.array([-237.2, 374.9, 32.9])
+        got = tcp_from_surface(surface, abc, tool, 10.0)
+        tip = surface + approach_from_abc(abc) * 10.0
+        np.testing.assert_allclose(got["tip_mm"], tip, atol=1e-9)
+        np.testing.assert_allclose(tip_from_tcp(got["T_world_tcp"], tool), tip, atol=1e-9)
+        np.testing.assert_allclose(got["tool_abc_rad"], abc, atol=1e-12)
+        measured = pose_from_xyz_abc([0, 0, 0], abc)
+        rebuilt = pose_from_xyz_abc([0, 0, 0], got["abc_rad"])
+        np.testing.assert_allclose(rebuilt[:3, :3], measured[:3, :3], atol=1e-9)
+
+    def test_measured_pose_rejects_bad_inputs(self):
+        tool = grasp_frame(50)
+        with self.assertRaises(ValueError):
+            tcp_from_surface([0, 0], [0, 0, np.pi], tool)
+        with self.assertRaises(ValueError):
+            tcp_from_surface([0, 0, 0], [0, np.nan, np.pi], tool)
+        with self.assertRaises(ValueError):
+            tcp_from_surface([0, 0, 0], [0, 0, np.pi], None)
+        with self.assertRaises(ValueError):
+            tcp_from_surface([0, 0, 0], [0, 0, np.pi], tool, float("nan"))
+        with self.assertRaises(ValueError):
+            approach_from_abc([0, 0])
 
 
 if __name__ == "__main__":

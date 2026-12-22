@@ -1,5 +1,6 @@
 import unittest
 import numpy as np
+from grasp.pose import pose_from_xyz_abc, tcp_from_tip
 from pipeline import DEMO_CONFIG, demo, replay
 
 
@@ -67,6 +68,28 @@ class PlushReplayTests(unittest.TestCase):
         self.assertAlmostEqual(r["grasp"]["xyz_mm"][2], 700.0)
         self.assertEqual([s["name"] for s in r["plan"]["steps"]],
                          ["pre_grasp", "descend", "close", "lift", "transfer", "open"])
+
+    def test_measured_orientation_mode_uses_real_abc_and_place_tcp(self):
+        bg, z = demo()
+        tool = np.eye(4)
+        tool[:3, 3] = [0.5765, -2.9987, -200.4494]
+        abc = np.array([-2.278, 0.471, -3.105])
+        config = dict(DEMO_CONFIG, T_world_camera=np.eye(4), T_grasp_tcp=tool,
+                      tool_abc_rad=abc, grasp_depth_mm=10.0,
+                      place_mm=[100.0, 100.0, 20.0])
+        r = replay(bg, z, config)
+        self.assertEqual(r["grasp"]["status"], "ok")
+        np.testing.assert_allclose(r["grasp"]["tool_abc_rad"], abc)
+        plan_abc = r["plan"]["steps"][0]["abc_rad"]
+        expected_rot = pose_from_xyz_abc([0, 0, 0], abc)[:3, :3]
+        got_rot = pose_from_xyz_abc([0, 0, 0], plan_abc)[:3, :3]
+        np.testing.assert_allclose(got_rot, expected_rot, atol=1e-8)
+        tip = np.array(config["place_mm"]) + np.array([0.0, 0.0, r["surface_height_mm"]])
+        expected_tcp = tcp_from_tip(tip, abc, tool)[:3, 3]
+        transfer = next(s for s in r["plan"]["steps"] if s["name"] == "transfer")
+        np.testing.assert_allclose(transfer["target_mm"], expected_tcp, atol=1e-8)
+        self.assertGreater(np.linalg.norm(np.asarray(transfer["target_mm"])
+                                          - np.asarray(config["place_mm"])), 50.0)
 
     def test_gripper_steps_have_no_target(self):
         bg, z = demo()

@@ -144,6 +144,19 @@ class SequenceTests(unittest.TestCase):
         pre = np.asarray(result["steps"][0]["target_mm"])
         np.testing.assert_allclose(pre - [300, 100, 650], [100, 0, 0], atol=1e-9)
 
+    def test_place_tcp_override_wins(self):
+        result = plan(GRASP, place_mm=[400, -200, 700], place_tcp_mm=[410, -190, 720])
+        transfer = result["steps"][-2]
+        np.testing.assert_allclose(transfer["target_mm"], [410, -190, 720])
+        np.testing.assert_allclose(transfer["abc_rad"], result["steps"][1]["abc_rad"])
+        self.assertTrue(result["complete"])
+
+    def test_bad_place_tcp_rejected(self):
+        with self.assertRaises(ValueError):
+            plan(GRASP, place_mm=[400, -200, 700], place_tcp_mm=[1, 2])
+        with self.assertRaises(ValueError):
+            plan(GRASP, place_mm=[400, -200, 700], place_tcp_mm=[1, 2, float("nan")])
+
 
 if __name__ == "__main__":
     unittest.main()

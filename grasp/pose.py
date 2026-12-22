@@ -142,6 +142,19 @@ def tcp_target(surface_world_mm, yaw_deg, t_grasp_tcp, grasp_depth_mm=0.0):
     return result
 
 
+def approach_from_abc(abc_rad):
+    """World direction of the grasp frame +Z (approach) for measured A/B/C.
+
+    ``pose_from_xyz_abc`` uses the same ZYX convention as the controller state,
+    so its third column is the approach direction used by ``tcp_from_tip``.
+    A top-down grasp has +Z pointing at World -Z; the field tool is tilted.
+    """
+    angles = np.asarray(abc_rad, dtype=float)
+    if angles.shape != (3,) or not np.isfinite(angles).all():
+        raise ValueError("abc_rad must be three finite numbers")
+    return pose_from_xyz_abc([0.0, 0.0, 0.0], angles)[:3, :3][:, 2]
+
+
 def tcp_from_tip(tip_world_mm, abc_rad, t_grasp_tcp):
     """Return T_world_tcp that puts the grasp-frame origin (tool tip) at tip_world_mm.
 
@@ -176,3 +189,37 @@ def tip_from_tcp(t_world_tcp, t_grasp_tcp):
     t_world_tcp = validate_rigid(t_world_tcp, "T_world_tcp")
     t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
     return (t_world_tcp @ np.linalg.inv(t_grasp_tcp))[:3, 3]
+
+
+def tcp_from_surface(surface_world_mm, abc_rad, t_grasp_tcp, grasp_depth_mm=0.0):
+    """Measured-orientation counterpart of :func:`tcp_target`.
+
+    The tip is placed at ``surface + approach_from_abc(abc) * grasp_depth_mm``,
+    then :func:`tcp_from_tip` converts that tip to the commanded TCP under the
+    *measured* A/B/C.  Unlike ``tcp_target`` this does not assume a top-down
+    tool, so the field 27 deg tilt is carried into plan.steps instead of being
+    replaced by [0, 0, pi].  The rod length in T_grasp_tcp is still counted once.
+    """
+    point = np.asarray(surface_world_mm, dtype=float)
+    if point.shape != (3,) or not np.isfinite(point).all():
+        raise ValueError("surface_world_mm must be three finite numbers")
+    if not math.isfinite(grasp_depth_mm):
+        raise ValueError("grasp_depth_mm must be finite")
+    angles = np.asarray(abc_rad, dtype=float)
+    if angles.shape != (3,) or not np.isfinite(angles).all():
+        raise ValueError("abc_rad must be three finite numbers")
+    t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
+
+    tip = point + approach_from_abc(angles) * float(grasp_depth_mm)
+    t_world_tcp = tcp_from_tip(tip, angles, t_grasp_tcp)
+    result = {
+        "T_world_tcp": t_world_tcp.tolist(),
+        "xyz_mm": t_world_tcp[:3, 3].tolist(),
+        "xyz_m": (t_world_tcp[:3, 3] / 1000.0).tolist(),
+        "abc_rad": euler_zyx(t_world_tcp[:3, :3]),
+        "tool_abc_rad": angles.tolist(),
+        "tip_mm": tip.tolist(),
+    }
+    if float(np.linalg.norm(t_grasp_tcp[:3, 3])) < 1.0:
+        result["warning"] = "T_grasp_tcp 平移接近 0，可能仍是法兰中心，先做工具 TCP 标定"
+    return result
