@@ -70,11 +70,14 @@ def cart_step(robot, target_m, abc, tag, timeout=60.0):
         s = robot.get_state(refresh=True)
         if s["last_error"].name != "NO_ERROR":
             return False, s, f"报错 {s['last_error']}"
-        # is_ready=False 但仍在运动(active=True)是减速/收尾态，不是失败，继续等
-        if not s["is_ready_to_move"] and not s["has_active_motion"]:
-            return False, s, "退出就绪且已停止"
+        # 到位判定优先：LIN 运动收尾后 ready 标志可能复位为 False、active=False，
+        # 但 TCP 已到目标位（near_pose 满足）。此时必须先认到位，否则把成功的
+        # 最后一步误判成"退出就绪且已停止"（2026-12-22 下降 24/24 即此情况）。
+        # is_ready=False 但仍在运动(active=True)是减速态，继续等。
         if not s["has_active_motion"] and mz.near_pose(s, target_m, abc):
             return True, s, "到位"
+        if not s["is_ready_to_move"] and not s["has_active_motion"]:
+            return False, s, "退出就绪且已停止"
         sleep(0.12)
     return False, s, "超时"
 
@@ -228,11 +231,17 @@ try:
             gripper.set_and_verify_opening(gripper.CLOSE)
             say("闭合后开度:", gripper.opening_percent(), "%")
             sleep(1.0)
-            # 阶段5：抬升 60mm
-            lift = 1000 * np.asarray(st["cartesian_position"]) + np.array([0, 0, 60.0])
-            ok, st, cur_mm = move_axis_series(robot, 1000 * np.asarray(st["cartesian_position"]),
-                                              lift, abc, Z_STEP_MM, "抬升")
-            say("抬升", "完成" if ok else "失败", "最终 XYZ", (1000 * np.asarray(st["cartesian_position"])).round(1).tolist())
+            # 阶段5：抬升。低位抓取时 A4 逼近下限（曾余 0.7°），LIN 抬升会触发
+            # Error.ASYNCHRONOUS_MOTION_ERROR 拒绝运动。改用关节 PTP 回到阶段0 的
+            # SAFE 构型：姿态同为 27°倾角（不改变夹持方向，物体不易滑脱），TCP 抬到
+            # 高位 Z≈571，且该构型各轴余量充足。抬升后再按需要 LIN 到放置位。
+            say("阶段5: 关节 PTP 抬升回安全高位构型")
+            mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_PTP), "PTP")
+            mz.require_accepted(robot.set_desired_joint_velocity_rel(0.05), "抬升关节速度 5%")
+            ok, st, _ = joint_ptp(robot, np.radians(SAFE_JOINTS_DEG), "抬升回安全位")
+            say("抬升", "完成" if ok else "失败", "最终 XYZ",
+                (1000 * np.asarray(st["cartesian_position"])).round(1).tolist(),
+                "error=", st["last_error"])
             say("抬升后开度:", gripper.opening_percent(), "%")
             say("抓取尝试结束（是否抓到以现场目视为准）")
             robot.shutdown()

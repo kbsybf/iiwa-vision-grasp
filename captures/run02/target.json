@@ -1,32 +1,36 @@
 {
   "status": "candidate",
   "uv_px": [
-    503,
-    139
+    558,
+    167
   ],
   "camera_mm": [
-    -155.5675749294061,
-    -391.4361204681443,
-    1246.0
+    -99.48816474027802,
+    -383.4351761896547,
+    1328.0
   ],
-  "clearance_px": 16.0,
-  "depth_std_mm": 0.27129319890207737,
-  "surface_height_mm": 44.053760671343696,
-  "mask_px": 2166,
-  "roi_invalid_depth_ratio": 0.1916,
+  "clearance_px": 12.984498977661133,
+  "depth_std_mm": 0.685857127803035,
+  "surface_height_mm": 35.65463097250074,
+  "mask_px": 1534,
+  "roi_invalid_depth_ratio": 0.2212,
   "roi_xywh": [
-    483,
-    113,
-    50,
-    57
+    525,
+    153,
+    51,
+    52
   ],
+  "closing_axis_yaw_camera_rad": 2.3631431555829363,
+  "closing_axis_yaw_period_rad": 3.141592653589793,
+  "closing_axis_width_mm": 46.27926399363676,
+  "orientation_aspect": 1.458340608103593,
+  "orientation_reliable": false,
   "source": "recorded",
-  "frame_id": "run02-20261215_190006",
-  "_world_surface_note": "2026-12-16 修正：world_surface_mm 由 pipeline 用 T_world_camera @ inv(T_texture_depth) @ camera_mm 重算。旧值[-211.6,462.5,34.5]把 Depth 系点云误套 Texture 系手眼外参，偏约85mm（与现场60-80mm系统误差吻合）；修正后[-294.9,454.4,49.8]。外参来源 examples/demo_config.json 的 T_texture_depth。",
+  "frame_id": "run02-20261222_121523",
   "world_surface_mm": [
-    -294.93926606319206,
-    454.3570902076988,
-    49.80518525153673
+    -237.20494255469123,
+    374.8944405167117,
+    32.91287629281834
   ],
   "grasp": {
     "status": "ok",
@@ -35,19 +39,19 @@
         1.0,
         0.0,
         0.0,
-        -294.36276606319205
+        -236.62844255469122
       ],
       [
         0.0,
         -1.0,
         -1.2246467991473532e-16,
-        457.3557902076988
+        377.89314051671175
       ],
       [
         0.0,
         1.2246467991473532e-16,
         -1.0,
-        250.25458525153672
+        223.36227629281834
       ],
       [
         0.0,
@@ -57,14 +61,14 @@
       ]
     ],
     "xyz_mm": [
-      -294.36276606319205,
-      457.3557902076988,
-      250.25458525153672
+      -236.62844255469122,
+      377.89314051671175,
+      223.36227629281834
     ],
     "xyz_m": [
-      -0.29436276606319206,
-      0.45735579020769884,
-      0.2502545852515367
+      -0.23662844255469123,
+      0.37789314051671175,
+      0.22336227629281832
     ],
     "abc_rad": [
       0.0,
@@ -89,9 +93,9 @@
         "name": "pre_grasp",
         "motion": "lin",
         "target_mm": [
-          -294.36276606319205,
-          457.3557902076988,
-          350.2545852515367
+          -236.62844255469122,
+          377.89314051671175,
+          323.36227629281836
         ],
         "abc_rad": [
           0.0,
@@ -106,9 +110,9 @@
         "name": "descend",
         "motion": "lin",
         "target_mm": [
-          -294.36276606319205,
-          457.3557902076988,
-          250.25458525153672
+          -236.62844255469122,
+          377.89314051671175,
+          223.36227629281834
         ],
         "abc_rad": [
           0.0,
@@ -130,9 +134,9 @@
         "name": "lift",
         "motion": "lin",
         "target_mm": [
-          -294.36276606319205,
-          457.3557902076988,
-          310.2545852515367
+          -236.62844255469122,
+          377.89314051671175,
+          283.36227629281836
         ],
         "abc_rad": [
           0.0,
@@ -142,10 +146,34 @@
         "speed_mm_s": 5.0,
         "travel_mm": 60.0,
         "duration_s": 12.0
+      },
+      {
+        "name": "transfer",
+        "motion": "lin",
+        "target_mm": [
+          -136.2,
+          307.2,
+          0.4
+        ],
+        "abc_rad": [
+          0.0,
+          -0.0,
+          3.141592653589793
+        ],
+        "speed_mm_s": 50.0,
+        "travel_mm": 308.5,
+        "duration_s": 6.2
+      },
+      {
+        "name": "open",
+        "motion": "gripper",
+        "gripper_percent": 100,
+        "travel_mm": 0.0,
+        "duration_s": 3.0
       }
     ],
-    "travel_mm": 159.99999999999994,
-    "estimated_s": 35.0,
+    "travel_mm": 468.465625305138,
+    "estimated_s": 44.2,
     "estimated_s_is_lower_bound": true,
     "budget": {
       "phases": [
@@ -173,14 +201,24 @@
           "name": "lift",
           "s": 12.0,
           "basis": "参数推算"
+        },
+        {
+          "name": "transfer",
+          "s": 6.2,
+          "basis": "参数推算"
+        },
+        {
+          "name": "open",
+          "s": 3.0,
+          "basis": "参数"
         }
       ],
-      "known_s": 35.0,
+      "known_s": 44.2,
       "gaps": [
         "perceive",
         "approach"
       ],
-      "scope": "partial（缺 place_mm，只到抬升）",
+      "scope": "full",
       "assumptions": [
         "下降/抬升/转移耗时由几何距离与 plan 参数速度推算，未与实机安全速度核对",
         "夹爪开合各按 gripper_settle_s=3 s 计，未实测"
@@ -189,11 +227,11 @@
     "cycle_decision": "over",
     "cycle_target_s": 30.0,
     "within_cycle_target": false,
-    "complete": false,
+    "complete": true,
     "warnings": [
       "节拍缺口：perception_s 未实测，节拍不含采图与感知耗时",
       "节拍缺口：未给 from_pose_mm，节拍不含采图位姿到 pre_grasp 的空行程",
-      "节拍已知相位合计 35.0 s 已超 30 s 验收窗口（未含：perceive、approach）"
+      "节拍已知相位合计 44.2 s 已超 30 s 验收窗口（未含：perceive、approach）"
     ]
   }
 }
