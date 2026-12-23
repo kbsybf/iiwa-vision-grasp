@@ -2,11 +2,11 @@
   "_note": "用 --config 覆盖 pipeline.py --demo 的默认配置。三处 null 必须换成实测值，否则链路停在对应的检查点。",
   "_depth_scale_mm": "相机原始深度值到 mm 的乘数（图漾是 DepthScaleUnit）。SDK 已输出毫米就填 1.0，0.1mm 码值填 0.1；缺这个字段 pipeline 会停在 no_depth_scale",
   "depth_scale_mm": 1.0,
-  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-22 15:43 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261222_152310_777874/Results/20261222_154350_992423/handeye_result.json（status=validation_consistent，10 train 残差均值 3.82/最大 6.50 mm，3 validation 残差均值 11.66/最大 15.83 mm，robot_executable=false）。会话原数据审校：152507 角点编号 rot90(k=1)、152546 与 154243 的 C 角漏负号（原始留存 sample_orig_*.json）；面板读数均为 World。注意：与 12-15 provisional 相比平移约 80 mm、旋转约 5.4°，用户 12-22 15:47 确认差异源于期间移动过相机位置（结合 14:35 旧外参实抓成功，移动发生在 14:35 之后），故本外参仅对当前相机位置有效，移动前的 14:33 帧与 14:35 抓取不应再拿来交叉核对；仍缺当前相机位置下的独立点(<20/<25 mm)核对与复核抓取，写入后若实抓异常，回滚本字段到 12-15 provisional 或 git 还原。",
+  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-23 16:01 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261223_153715_246023/Results/20261223_155654_686950/handeye_result.json（status=validation_consistent，15 train 残差均值 3.60/最大 8.77 mm，3 validation 残差均值 3.94/最大 5.36 mm，旋转激励奇异值 [1.285,0.840,0.638] rad，robot_executable=false；会话参数 SN 207000120550、8x8 内角点、12.0 mm、flange/World/mm/deg，与 12-22 会话同内参 1280x960）。与 12-22 15:43 冻结外参相比平移差 284.4 mm、旋转差 22.5°，相机中心 (17.8,-127.3,1646.2)→(47.5,363.4,1328.4) mm，判定为期间再次移动过相机位置；本次 T_end_board 相对旧会话翻转 179.4°+平移 81.7 mm（棋盘换向/原点落到对角角点，会话内一致，不影响外参）。离线敏感性：去掉最差 1 组移 4.7 mm/0.82°，去掉最早 5 组移 14.0 mm/1.14°（此时 train 1.58 / val 最大 2.28 mm）。本外参仅对当前相机位置有效，旧 12-22 外参见 git 816c6d6 的 examples/demo_config.json；仍缺当前相机位置下的独立点(<20/<25 mm)核对与复核抓取，写入后若实抓异常，回滚本字段到 git 816c6d6 或整体 git revert。",
   "T_world_camera": [
-    [0.9947177741812461, -0.04279822725144314, 0.09329984711693896, -176.74671567224567],
-    [0.06608568506233575, -0.42848711404297457, -0.9011278906620106, 1427.7464483362828],
-    [0.07854445847895408, 0.9025337139648898, -0.4233953981788086, 810.526835854231],
+    [0.9947010960038372, -0.01273237057278055, 0.1020177256576642, -178.091902799506],
+    [0.05909931007134949, -0.7411490796408271, -0.6687341125564379, 1154.8507228958272],
+    [0.08412491401395633, 0.6712197318964584, -0.736469327504542, 730.4084778189385],
     [0.0, 0.0, 0.0, 1.0]
   ],
   "_T_texture_depth": "出厂 Texture→Depth 外参 (p_depth = T @ p_texture)，来源 D:/RobotVison/RobotVison/Config/factory_calibration_baseline_20261204.json 的 sensors.Texture.extrinsic_sdk。手眼 T_world_camera 在 Texture 系求解，感知点云在 Depth 系反投影；pipeline 用 inv(T_texture_depth) 对齐，修正约 85mm 系统误差。单位 mm。删除此字段会退回错误的相机系混用。",
