@@ -469,6 +469,11 @@ def main():
     print(f"等待 smartPAD 启动 LibIiwa，监听 {args.ip}:{args.port}"
           f"（{'双' if args.double else '单'}精度，须与柜侧过程数据页一致）", flush=True)
     started = monotonic()
+    # 单次循环耗时（验收 ≤30 s）从回连完成后起算：等 smartPAD 启动 LibIiwa 与
+    # accept 的十几秒不是抓取动作，混进 duration_s 会把固定组耗时凭空前推 ~13-15 s，
+    # 且与随机连续会话（run_trial 内、连上之后才起表）口径不一致，两组无法比较。
+    # 回连阶段失败没有循环可计，保留从进程开始等待起的耗时（就是这段等待时长）。
+    cycle_started = None
     readback = {"frame_id": payload.get("frame_id", "")}
     robot = None
     try:
@@ -487,6 +492,7 @@ def main():
             print(f"回连耗时 {waited:.1f} s")
             robot._communication.set_timeout(2.5)
             comm_guard.install_exact_framing(robot)
+            cycle_started = monotonic()
         except FailureAbort:
             raise
         except Exception as error:
@@ -505,15 +511,17 @@ def main():
         category = failure_class(error)
         print(f"执行中止：{error}（失败类别记为 {category}；现场目视不符请更正 CSV）")
         if args.log:
+            elapsed_from = started if cycle_started is None else cycle_started
             log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
-                        monotonic() - started, False, category, args.note)
+                        monotonic() - elapsed_from, False, category, args.note)
         raise
     finally:
         if robot is not None:
             robot.shutdown()
     if completed and args.log:
+        elapsed_from = started if cycle_started is None else cycle_started
         log_attempt(args.log, grasp.get("xyz_mm"), readback, args.group,
-                    monotonic() - started, True, "无",
+                    monotonic() - elapsed_from, True, "无",
                     " ".join(part for part in (args.note, readback_note) if part))
 
 

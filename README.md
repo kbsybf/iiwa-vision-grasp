@@ -177,7 +177,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 
 分组口径写在 `TARGETS`：固定组 10 次全成，随机组 ≥30 次且 ≥90%。样本不够时 `pass=false`，`enough_trials` 单独给出。
 
-CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。
+CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。`duration_s` 是执行段耗时：`grasp_run.py --log` 从回连完成后（装好精确帧收发）起表，**不含**等待 smartPAD 启动 LibIiwa 的回连耗时，也不含采图/感知与起点位姿到预抓点的空行程；回连阶段失败没有执行段，记实际等待时长。判断 30 s 节拍须把 `duration_s` 与采图感知、空行程实测（见 `sequence.py` 的 `perception_s` / `from_pose_mm`）相加，不能直接拿它当完整循环时间。
 
 `actual_*` 与 `error_mm` 由 `grasp_run.py --log` 在下降到位后**自动回填**：`actual_*` 是末端 TCP 的到位回读坐标（World，mm），`error_mm = |actual − target|`（`trials.pose_error_mm`），语义是**执行残差**（指令抓取点 vs 到位回读，量级 0.5–2 mm），**不是**验收用的 20 mm 独立点定位偏差——后者由 `grasp.calibration` 拿未参与标定的独立物理点单独评定（见第七节）；`summarize()` 的 `error_mean_mm` / `error_max_mm` 同样只是执行残差统计，不得当定位验收指标引用。物体落点与目标损坏不在 `actual_*` / `error_mm` 里，需目视/视频确认后人工写进 `note` 或单独台账。下降到位之前就中止的试次（无候选、外参/TCP 缺失、回连失败、起点闸门拒绝）`actual_*` 与 `error_mm` 留空，不补 0。
 
@@ -391,7 +391,7 @@ python move_z_close_libiiwa.py --execute          # 手放急停上，输 RUN
 python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..\trials.csv
 ```
 
-`grasp_run.py` 不带 `--execute` 只打印步骤表，不下发运动指令，但预览同样要回连读起点状态并过起点校验；柜子不连时按 `--connect-timeout`（默认 120 s）报时并超时退出。写日志必须带 `--group 固定|随机`，避免两组数据混在一起统计。
+`grasp_run.py` 不带 `--execute` 只打印步骤表，不下发运动指令，但预览同样要回连读起点状态并过起点校验；柜子不连时按 `--connect-timeout`（默认 120 s）报时并超时退出。写日志必须带 `--group 固定|随机`，避免两组数据混在一起统计。`duration_s` 从回连完成后起算，与随机连续会话的执行段同口径；等 smartPAD 回连的时间单列在终端「回连耗时」里，不写进试次耗时。
 
 ---
 

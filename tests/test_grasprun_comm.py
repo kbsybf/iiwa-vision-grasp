@@ -292,5 +292,119 @@ class ConnectTimeoutTests(unittest.TestCase):
         self.assertEqual(rows[0]["failure"], "通信")
 
 
+class CycleDurationScopeTests(unittest.TestCase):
+    """单次循环耗时 duration_s 不得混入等柜子回连的时间。
+
+    12-22 的 15 行固定组走 grasp_run CLI，duration_s 从 wait_for_connect 之前起表，
+    把 smartPAD 启动/accept 的 13-15 s 算进"单次循环"；12-23 随机组会话在连上之后
+    才起表（第 20 行 66.0 s）。两组口径不同、与验收「采图到放置完成」也不符。
+    """
+
+    def _target_and_log(self, tmp):
+        target = Path(tmp) / "target.json"
+        log = Path(tmp) / "trials.csv"
+        target.write_text(json.dumps({
+            "frame_id": "cycle-scope",
+            "grasp": {"status": "ok", "xyz_mm": [300.0, 100.0, 650.0]},
+            "plan": {"steps": STEPS, "warnings": []},
+        }), encoding="utf-8")
+        return target, log
+
+    def test_connect_wait_is_excluded_from_success_duration(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        target, log = self._target_and_log(tmp.name)
+
+        class FakeRobot:
+            def __init__(self):
+                self._communication = mock.Mock()
+
+            def shutdown(self):
+                pass
+
+        def fake_execute(robot, steps, execute, tool, readback):
+            readback.update({"tcp_grasp_mm": [300.0, 100.0, 650.0],
+                             "opening_after_close": 55.0})
+            return True, ""
+
+        saved_argv = sys.argv
+        # 单调时钟读数依次用于：起表(1000.0)、回连完成重置(1017.5)、落账(1050.2)。
+        # 正确口径 = 1050.2 - 1017.5 = 32.7 s；若仍从回连前起表会得到 50.2 s。
+        with mock.patch.object(grasp_run, "monotonic",
+                               side_effect=[1000.0, 1017.5, 1050.2]), \
+                mock.patch.object(grasp_run.netwait, "wait_for_connect",
+                                  return_value=(FakeRobot(), 17.5)), \
+                mock.patch.object(grasp_run, "execute_plan", fake_execute), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sys.argv = ["grasp_run.py", "--target", str(target),
+                        "--log", str(log), "--group", "固定"]
+            try:
+                grasp_run.main()
+            finally:
+                sys.argv = saved_argv
+        rows = read_attempts(log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["result"], "成功")
+        self.assertAlmostEqual(float(rows[0]["duration_s"]), 32.7, places=1)
+
+    def test_post_connect_failure_duration_also_starts_after_connect(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        target, log = self._target_and_log(tmp.name)
+
+        class FakeRobot:
+            def __init__(self):
+                self._communication = mock.Mock()
+
+            def shutdown(self):
+                pass
+
+        saved_argv = sys.argv
+        # 起表 1000.0、回连完成 1017.5、失败落账 1020.2 → 执行 2.7 s，不是 20.2 s。
+        with mock.patch.object(grasp_run, "monotonic",
+                               side_effect=[1000.0, 1017.5, 1020.2]), \
+                mock.patch.object(grasp_run.netwait, "wait_for_connect",
+                                  return_value=(FakeRobot(), 17.5)), \
+                mock.patch.object(grasp_run, "execute_plan",
+                                  side_effect=TimeoutError("timed out")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sys.argv = ["grasp_run.py", "--target", str(target),
+                        "--log", str(log), "--group", "固定"]
+            try:
+                with self.assertRaises(TimeoutError):
+                    grasp_run.main()
+            finally:
+                sys.argv = saved_argv
+        rows = read_attempts(log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["failure"], "通信")
+        self.assertAlmostEqual(float(rows[0]["duration_s"]), 2.7, places=1)
+
+    def test_connection_timeout_keeps_waited_time_as_duration(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        target, log = self._target_and_log(tmp.name)
+        saved_argv = sys.argv
+        # 回连超时没有执行段可计，duration_s 保留实际等待了多久（13.7 s）。
+        with mock.patch.object(grasp_run, "monotonic", side_effect=[1000.0, 1013.7]), \
+                mock.patch.object(grasp_run.netwait, "wait_for_connect",
+                                  return_value=(None, 13.7)), \
+                mock.patch.object(grasp_run, "execute_plan",
+                                  side_effect=AssertionError("超时不应执行")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sys.argv = ["grasp_run.py", "--target", str(target),
+                        "--log", str(log), "--group", "固定"]
+            try:
+                with self.assertRaises(grasp_run.FailureAbort) as caught:
+                    grasp_run.main()
+            finally:
+                sys.argv = saved_argv
+        self.assertEqual(caught.exception.failure_class, "通信")
+        rows = read_attempts(log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["failure"], "通信")
+        self.assertAlmostEqual(float(rows[0]["duration_s"]), 13.7, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()
