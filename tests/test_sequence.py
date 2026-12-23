@@ -157,6 +157,18 @@ class SequenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan(GRASP, place_mm=[400, -200, 700], place_tcp_mm=[1, 2, float("nan")])
 
+    def test_world_z_approach_mode_keeps_pre_grasp_and_lift_vertical(self):
+        tilted = GRASP.copy()
+        tilted[:3, :3] = np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
+        result = plan(tilted, params={"pre_grasp_mm": 100, "lift_mm": 60, "approach_mode": "world_z"})
+        pre, descend, _, lift = result["steps"]
+        np.testing.assert_allclose(np.asarray(pre["target_mm"]) - descend["target_mm"],
+                                   [0.0, 0.0, 100.0], atol=1e-9)
+        np.testing.assert_allclose(np.asarray(lift["target_mm"]) - descend["target_mm"],
+                                   [0.0, 0.0, 60.0], atol=1e-9)
+        with self.assertRaises(ValueError):
+            plan(GRASP, params={"approach_mode": "diagonal"})
+
 
 if __name__ == "__main__":
     unittest.main()

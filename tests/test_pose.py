@@ -2,8 +2,10 @@ import unittest
 
 import numpy as np
 
-from grasp.pose import (approach_from_abc, euler_zyx, pose_from_xyz_abc, tcp_from_surface,
-                        tcp_target, tip_from_tcp, tool_rotation, translate, validate_rigid)
+from grasp.pose import (approach_from_abc, euler_zyx, nearest_vertical_abc,
+                        pose_from_xyz_abc, tcp_from_surface, tcp_target,
+                        tilt_from_vertical_deg, tip_from_tcp, tool_rotation,
+                        translate, validate_rigid)
 
 
 def grasp_frame(distance_mm=50.0):
@@ -91,6 +93,37 @@ class PoseTests(unittest.TestCase):
             tcp_from_surface([0, 0, 0], [0, 0, np.pi], tool, float("nan"))
         with self.assertRaises(ValueError):
             approach_from_abc([0, 0])
+
+    def test_tilt_and_nearest_vertical_orientation(self):
+        abc_27 = [-2.278, 0.471, -3.105]
+        tilt = tilt_from_vertical_deg(abc_27)
+        self.assertAlmostEqual(tilt, 27.06, delta=0.1)
+        self.assertAlmostEqual(tilt_from_vertical_deg([0.5, 0.0, np.pi]), 0.0, places=6)
+
+        nearest = nearest_vertical_abc(abc_27)
+        self.assertAlmostEqual(nearest["rotation_deg"], tilt, delta=0.05)
+        self.assertAlmostEqual(tilt_from_vertical_deg(nearest["abc_rad"]), 0.0, places=6)
+        np.testing.assert_allclose(approach_from_abc(nearest["abc_rad"]), [0.0, 0.0, -1.0], atol=1e-9)
+
+    def test_vertical_depth_removes_tilted_lateral_drift(self):
+        tool = grasp_frame(200.0)
+        abc_27 = [-2.278, 0.471, -3.105]
+        surface = [100.0, 200.0, 50.0]
+        along = tcp_from_surface(surface, abc_27, tool, grasp_depth_mm=20.0, vertical_depth=False)
+        vert = tcp_from_surface(surface, abc_27, tool, grasp_depth_mm=20.0, vertical_depth=True)
+        # 沿 27° 工具轴下压 20 mm 会横偏 ~9.1 mm；vertical_depth=True 保持 XY 零横偏
+        self.assertGreater(np.hypot(along["tip_mm"][0] - 100.0, along["tip_mm"][1] - 200.0), 8.0)
+        np.testing.assert_allclose(vert["tip_mm"], [100.0, 200.0, 30.0], atol=1e-9)
+        self.assertAlmostEqual(vert["tilt_deg"], 27.06, delta=0.1)
+        self.assertTrue(any("倾斜" in w for w in along.get("warnings", [])))
+        self.assertTrue(any("倾斜" in w for w in vert.get("warnings", [])))
+
+        # 竖直顶抓时两种模式完全等价且无倾斜告警
+        abc_v = [0.4, 0.0, np.pi]
+        a_v = tcp_from_surface(surface, abc_v, tool, grasp_depth_mm=20.0, vertical_depth=False)
+        v_v = tcp_from_surface(surface, abc_v, tool, grasp_depth_mm=20.0, vertical_depth=True)
+        np.testing.assert_allclose(a_v["xyz_mm"], v_v["xyz_mm"], atol=1e-9)
+        self.assertNotIn("warnings", v_v)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,6 @@
+=== 分步关节 PTP 复位到 SAFE 构型 ===
+回连耗时 66.5 s
+ERROR: Traceback (most recent call last):
+  File "d:\iiwa-vision-grasp\captures\run02\_home_diag.py", line 66, in <module>
+    raise RuntimeError("机器人未就绪静止")
+RuntimeError: 机器人未就绪静止

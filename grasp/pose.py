@@ -155,6 +155,40 @@ def approach_from_abc(abc_rad):
     return pose_from_xyz_abc([0.0, 0.0, 0.0], angles)[:3, :3][:, 2]
 
 
+def tilt_from_vertical_deg(abc_rad):
+    """Angle in degrees between the tool approach (+Z) and World -Z (vertical top-down)."""
+    z = approach_from_abc(abc_rad)
+    dot = float(np.clip(z @ np.array([0.0, 0.0, -1.0]), -1.0, 1.0))
+    return math.degrees(math.acos(dot))
+
+
+def nearest_vertical_abc(abc_rad):
+    """Nearest vertical top-down orientation (tool +Z = World -Z) preserving wrist yaw.
+
+    Finds ``yaw_deg`` maximizing ``trace(R^T @ Rz(yaw) @ Rx(pi))`` in closed form,
+    which minimizes the geodesic rotation angle from ``abc_rad`` to a level top-down
+    pose (zero height mismatch between fingers, zero unnecessary wrist twist).
+    """
+    angles = np.asarray(abc_rad, dtype=float)
+    if angles.shape != (3,) or not np.isfinite(angles).all():
+        raise ValueError("abc_rad must be three finite numbers")
+    r_now = pose_from_xyz_abc([0.0, 0.0, 0.0], angles)[:3, :3]
+    # M = R_now @ Rx(pi); trace(M^T @ Rz(yaw)) = (M00+M11)cos(yaw) + (M10-M01)sin(yaw) + M22
+    m = r_now @ np.diag([1.0, -1.0, -1.0])
+    yaw_rad = math.atan2(m[1, 0] - m[0, 1], m[0, 0] + m[1, 1])
+    yaw_deg = math.degrees(yaw_rad)
+    r_vert = tool_rotation(yaw_deg)
+    abc_vert = euler_zyx(r_vert)
+    rel = r_now.T @ r_vert
+    cos_angle = float(np.clip((np.trace(rel) - 1.0) / 2.0, -1.0, 1.0))
+    rotation_deg = math.degrees(math.acos(cos_angle))
+    return {
+        "abc_rad": abc_vert,
+        "yaw_deg": float(yaw_deg),
+        "rotation_deg": float(rotation_deg),
+    }
+
+
 def tcp_from_tip(tip_world_mm, abc_rad, t_grasp_tcp):
     """Return T_world_tcp that puts the grasp-frame origin (tool tip) at tip_world_mm.
 
@@ -191,14 +225,15 @@ def tip_from_tcp(t_world_tcp, t_grasp_tcp):
     return (t_world_tcp @ np.linalg.inv(t_grasp_tcp))[:3, 3]
 
 
-def tcp_from_surface(surface_world_mm, abc_rad, t_grasp_tcp, grasp_depth_mm=0.0):
+def tcp_from_surface(surface_world_mm, abc_rad, t_grasp_tcp, grasp_depth_mm=0.0,
+                     vertical_depth=False):
     """Measured-orientation counterpart of :func:`tcp_target`.
 
-    The tip is placed at ``surface + approach_from_abc(abc) * grasp_depth_mm``,
-    then :func:`tcp_from_tip` converts that tip to the commanded TCP under the
-    *measured* A/B/C.  Unlike ``tcp_target`` this does not assume a top-down
-    tool, so the field 27 deg tilt is carried into plan.steps instead of being
-    replaced by [0, 0, pi].  The rod length in T_grasp_tcp is still counted once.
+    By default (``vertical_depth=False``), the tip is placed at
+    ``surface + approach_from_abc(abc) * grasp_depth_mm``; when ``vertical_depth=True``,
+    the tip moves straight down along World -Z (``surface + [0, 0, -grasp_depth_mm]``)
+    so a tilted tool does not introduce lateral ``grasp_depth_mm * sin(tilt)`` drift.
+    For a vertical top-down pose both modes are identical.
     """
     point = np.asarray(surface_world_mm, dtype=float)
     if point.shape != (3,) or not np.isfinite(point).all():
@@ -210,8 +245,23 @@ def tcp_from_surface(surface_world_mm, abc_rad, t_grasp_tcp, grasp_depth_mm=0.0)
         raise ValueError("abc_rad must be three finite numbers")
     t_grasp_tcp = validate_rigid(t_grasp_tcp, "T_grasp_tcp")
 
-    tip = point + approach_from_abc(angles) * float(grasp_depth_mm)
+    if vertical_depth:
+        tip = point + np.array([0.0, 0.0, -float(grasp_depth_mm)])
+    else:
+        tip = point + approach_from_abc(angles) * float(grasp_depth_mm)
     t_world_tcp = tcp_from_tip(tip, angles, t_grasp_tcp)
+    tilt_deg = tilt_from_vertical_deg(angles)
+    warnings = []
+    if tilt_deg > 5.0:
+        lateral_mm = abs(float(grasp_depth_mm)) * math.sin(math.radians(tilt_deg))
+        if vertical_depth:
+            warnings.append(
+                f"工具相对竖直倾斜 {tilt_deg:.1f}°：两指存在高度差（已启用竖直下压避免额外横偏），"
+                "建议用 align_vertical.py 摆正至竖直顶抓")
+        else:
+            warnings.append(
+                f"工具相对竖直倾斜 {tilt_deg:.1f}°：两指存在高度差且沿斜轴下压 {grasp_depth_mm:g} mm "
+                f"引入约 {lateral_mm:.1f} mm 横向偏移，建议用 align_vertical.py 摆正至竖直顶抓")
     result = {
         "T_world_tcp": t_world_tcp.tolist(),
         "xyz_mm": t_world_tcp[:3, 3].tolist(),
@@ -219,7 +269,10 @@ def tcp_from_surface(surface_world_mm, abc_rad, t_grasp_tcp, grasp_depth_mm=0.0)
         "abc_rad": euler_zyx(t_world_tcp[:3, :3]),
         "tool_abc_rad": angles.tolist(),
         "tip_mm": tip.tolist(),
+        "tilt_deg": round(tilt_deg, 2),
     }
+    if warnings:
+        result["warnings"] = warnings
     if float(np.linalg.norm(t_grasp_tcp[:3, 3])) < 1.0:
         result["warning"] = "T_grasp_tcp 平移接近 0，可能仍是法兰中心，先做工具 TCP 标定"
     return result

@@ -1,0 +1,11 @@
+=== 续做抬升（物体已夹住，不重抓）===
+夹爪开度 = 54 %
+等待连接 192.168.1.182 12225
+last_error = Error.NO_ERROR  ready = True  active = False
+当前 TCP = [-298.5, 341.2, 195.4]
+抬升到 [-298.5, 341.2, 255.4]
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\_lift_resume.py", line 77, in <module>
+    say("抬升:", "到位" if ok else f"未到位 err={err:.2f}")
+                                                ^^^^^^^^^
+ValueError: Unknown format code 'f' for object of type 'str'

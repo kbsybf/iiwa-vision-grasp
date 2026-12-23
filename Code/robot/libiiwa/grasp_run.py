@@ -32,6 +32,11 @@ import statecheck  # noqa: E402
 # Same 14-byte frame as gripper.OPEN, with the opening byte free.
 GRIPPER_FRAME = bytes.fromhex("FF FE FD FC 01 06 02 01 00 64 00 00 00 FB")
 BASE_TIMEOUT_S = 45.0
+# 12-23 现场实测：LIN 下降接近目标时 is_ready_to_move 会偶发单帧掉线
+# （197 帧中仅 1 帧，同时 has_active_motion=False、last_error=NO_ERROR，随后立即恢复），
+# 零容忍会把正在进行的抓放误判成"运动"失败。连续多帧掉线才判退出就绪；
+# 致命错误与 fired_condition 仍由 checked_state 立即拒绝，不放宽。
+READY_DROP_SAMPLES = 3
 SETTLE_TOLERANCE = 5
 # "稳定"的窗口：连续这么多次回读相同才算停住。窗口本身是时序猜测（0.25 s × 3
 # ≈ 0.5 s），真机定档前不要当真；这条只保证"等于基线"的读数不会被当稳定。
@@ -228,10 +233,16 @@ def motion_constant(motion):
 
 def wait_until(robot, target_m, abc, timeout_s):
     deadline = monotonic() + timeout_s
+    not_ready = 0
     while monotonic() < deadline:
         state = checked_state(robot)
         if not state["is_ready_to_move"]:
-            raise RuntimeError("移动期间机械臂退出就绪状态")
+            not_ready += 1
+            if not_ready >= READY_DROP_SAMPLES:
+                raise RuntimeError("移动期间机械臂退出就绪状态")
+            sleep(0.15)
+            continue
+        not_ready = 0
         if not state["has_active_motion"] and near_pose(state, target_m, abc):
             return state
         sleep(0.15)

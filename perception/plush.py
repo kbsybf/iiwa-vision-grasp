@@ -47,6 +47,18 @@ def table_plane(points, tolerance):
     return normal, -float(normal @ center)
 
 
+DEFAULT_TOP_BAND_MM = 6.0
+
+
+def _largest_component(mask):
+    """Keep the largest 8-connected component of a boolean mask."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype("uint8"))
+    if stats.shape[0] <= 1:
+        return mask
+    best = int(np.argmax(stats[1:, cv2.CC_STAT_AREA])) + 1
+    return labels == best
+
+
 def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_xywh=None):
     """Locate one target and return its camera-frame point in millimetres.
 
@@ -56,6 +68,14 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
 
     roi_xywh 是 [x, y, w, h] 像素矩形；给定时先裁切两帧再检测，返回的 uv_px 会加回
     偏移转回全图坐标。用于侧视相机——视野里只有局部是工作台面，整幅图拟合不出桌面。
+
+    侧视相机下目标连通域同时包含「朝向相机的垂直立面」与「顶面」。如果直接在整个
+    连通域上做距离变换，抓取点会被立面面积拉到前缘（实测 50 mm 方块可偏 15–25 mm）。
+    默认在连通域内先取顶面高度带（``height >= p95 - top_band_mm``，默认 6 mm）并按
+    桌面法向高度的局部方差评判平整度（对顶视相机等价于原深度方差，对侧视相机消除视角
+    斜率对顶面的误惩罚）；选点时在满足安全净空与平整度的支撑区内兼顾距支撑区质心距离，
+    消除扁矩形距离变换脊线导致的左右随机漂移。若顶面带过窄无法放下完整 5×5 支撑窗
+    （如尖顶玩偶），自动回退到完整连通域，并在输出中通过 ``surface_band`` 显式标明。
     """
     scale = float(depth_scale_mm)
     if not np.isfinite(scale) or scale <= 0:
@@ -80,15 +100,29 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
                 "min_clearance_px", "min_area_px"):
         if not np.isfinite(policy[key]) or policy[key] <= 0:
             raise ValueError("invalid threshold: " + key)
+    top_band_mm = policy.get("top_band_mm", DEFAULT_TOP_BAND_MM)
+    if top_band_mm is not None and (not np.isfinite(top_band_mm) or top_band_mm <= 0):
+        raise ValueError("invalid threshold: top_band_mm")
+    max_aspect = policy.get("max_aspect")
+    if max_aspect is not None and (not np.isfinite(max_aspect) or max_aspect < 1.0):
+        raise ValueError("invalid threshold: max_aspect")
+
     bg_ok = np.isfinite(bg) & (bg > 0)
     plane = table_plane(ray[bg_ok] * bg[bg_ok, None], policy["plane_tol_mm"])
     if plane is None:
         return {"status": "reject", "reason": "table_fit"}
     n, d = plane
-    valid = bg_ok & np.isfinite(z) & (z > 0)
+    # 空桌背景图在金属反光/螺孔处可能出现 0 值空洞；若直接用 bg_ok 掩膜会挖掉正好
+    # 盖在空洞上的真实物体像素（12-23 实测导致整个木块中部被挖空、选点偏到后缘 ~20 mm）。
+    # 既已拟合出桌面平面 n·(ray*z)+d=0，背景空洞处用桌面平面深度 -d/(ray·n) 补齐参照。
+    ray_dot_n = ray @ n
+    plane_z = np.where(ray_dot_n < -1e-6, -d / np.where(ray_dot_n < -1e-6, ray_dot_n, -1.0), np.nan)
+    bg_ref = np.where(bg_ok, bg, plane_z)
+    z_ok = np.isfinite(z) & (z > 0)
+    valid = z_ok & np.isfinite(bg_ref) & (bg_ref > 0)
     clean = np.where(valid, z, 0)
-    height = (ray @ n) * clean + d
-    raw = valid & ((bg - clean) > policy["min_delta_mm"]) & (height > policy["min_height_mm"])
+    height = ray_dot_n * clean + d
+    raw = valid & ((bg_ref - clean) > policy["min_delta_mm"]) & (height > policy["min_height_mm"])
     mask = cv2.morphologyEx(raw.astype("uint8"), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     _, labels, stats, _ = cv2.connectedComponentsWithStats(mask)
     ids = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= policy["min_area_px"]) + 1
@@ -97,18 +131,51 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
     target = labels == ids[0]
     if np.any(target[[0, -1], :]) or np.any(target[:, [0, -1]]):
         return {"status": "reject", "reason": "clipped_target"}
-    distance = cv2.distanceTransform(target.astype("uint8"), cv2.DIST_L2, 5)
-    # Compare local depth only within the selected component. Require a full 5x5 patch.
+
+    orientation = closing_axis(target, z, ray)
+    if max_aspect is not None and orientation is not None \
+            and orientation["orientation_aspect"] > max_aspect:
+        return {"status": "reject", "reason": "aspect_out_of_range",
+                "orientation_aspect": orientation["orientation_aspect"]}
+
+    # Compare local height stability within the selected region. Require a full 5x5 patch.
+    # For a top-down camera height == d - z so std(height) == std(z); for a side-view
+    # camera std(height) stays small on flat horizontal top faces and large on vertical walls.
     def window_sum(arr):
         return cv2.boxFilter(arr.astype(float), -1, (5, 5), normalize=False)
-    local = np.where(target, clean, 0)
-    mean = window_sum(local) / 25
-    std = np.sqrt(np.maximum(0, window_sum(local ** 2) / 25 - mean ** 2))
-    allowed = target & (window_sum(target) == 25) & (std <= policy["max_std_mm"])
-    allowed &= distance >= policy["min_clearance_px"]
+
+    def supported(region):
+        dist = cv2.distanceTransform(region.astype("uint8"), cv2.DIST_L2, 5)
+        local = np.where(region, height, 0.0)
+        mean = window_sum(local) / 25
+        local_std = np.sqrt(np.maximum(0.0, window_sum(local ** 2) / 25 - mean ** 2))
+        ok = region & (window_sum(region) == 25) & (local_std <= policy["max_std_mm"])
+        ok &= dist >= policy["min_clearance_px"]
+        return dist, local_std, ok
+
+    if top_band_mm is not None:
+        top_height = float(np.percentile(height[target], 95))
+        top_region = _largest_component(target & (height >= top_height - float(top_band_mm)))
+        distance, std, allowed = supported(top_region)
+        if allowed.any():
+            support, surface_band = top_region, "top"
+        else:
+            distance, std, allowed = supported(target)
+            support, surface_band = target, "full_fallback"
+    else:
+        distance, std, allowed = supported(target)
+        support, surface_band = target, "full"
+
     if not allowed.any():
         return {"status": "reject", "reason": "no_supported_patch"}
-    score = distance / (1 + std / policy["max_std_mm"])
+    # 扁矩形/侧视透视顶面的距离变换中间是一条平脊，单纯 argmax 容易随机落在脊线左右端
+    # （引入 ±6–8 mm 横偏）；在安全支撑区内引入到支撑区质心的居中项，兼顾净空、平整度与居中。
+    av, au = np.nonzero(allowed)
+    cv_center, cu_center = float(av.mean()), float(au.mean())
+    gv, gu = np.indices(z.shape)
+    radial = np.hypot(gu - cu_center, gv - cv_center)
+    scale_px = max(float(distance[allowed].max()), 1.0)
+    score = distance / ((1.0 + std / policy["max_std_mm"]) * (1.0 + 0.25 * radial / scale_px))
     v, u = np.unravel_index(np.argmax(np.where(allowed, score, -1)), z.shape)
     depth = float(np.median(z[v-2:v+3, u-2:u+3]))
     roi = [int(value) + offset for value, offset in zip(stats[ids[0], :4], (ox, oy, 0, 0))]
@@ -118,11 +185,11 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
     depth_in_roi = np.isfinite(z[y:y+h, x:x+w]) & (z[y:y+h, x:x+w] > 0)
     expected = int(background_in_roi.sum())
     invalid_ratio = 1.0 - float((depth_in_roi & background_in_roi).sum()) / expected if expected else 0.0
-    orientation = closing_axis(target, z, ray)
     result = {"status": "candidate", "uv_px": [int(u) + ox, int(v) + oy],
               "camera_mm": (ray[v, u] * depth).tolist(),
               "clearance_px": float(distance[v, u]), "depth_std_mm": float(std[v, u]),
-              "surface_height_mm": float(np.median(height[target])),
+              "surface_height_mm": float(np.median(height[support])),
+              "surface_band": surface_band, "top_band_px": int(support.sum()),
               "mask_px": int(target.sum()), "roi_invalid_depth_ratio": round(invalid_ratio, 4),
               "roi_xywh": roi}
     if orientation is not None:

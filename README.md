@@ -4,7 +4,7 @@
 
 **渐进路线**：先抓形状规则的小木块，把链路、手眼和 TCP 精度打透；再升级到毛绒玩偶，处理柔性变形与深度缺失。两阶段共用同一套代码，只换阈值和验收重点。
 
-**当前定位**：执行层已在实机跑通，视觉、位姿、序列三层离线可跑；工具 TCP 已实测，主链路已支持按实测 `tool_abc_rad` 生成 27° 倾斜姿态的 plan（否则起点姿态闸门会拒绝）。12-22 15:43 移动相机后重标的手眼外参已按授权冻结写入 `examples/demo_config.json`（10 train + 3 validation，`status=validation_consistent`），12-22 晚与 12-23 凌晨已用主链路在新外参下跑通固定与随机抓放闭环并写入 `trials.csv`（当前 20 条）；但仍缺独立物理点误差（<20/<25 mm）正式验收，且固定 10/10、随机 ≥27/30 与 ≤30 s 节拍尚未达标。
+**当前定位**：执行层、视觉、位姿、序列全链路已在实机闭环跑通。12-23 已完成相机抬高拉近至 45°/0.95 m、机械臂高空分步解腕至 0.01° 纯竖直顶抓（夹爪正对摄像头）、新机位手眼标定（15 train 残差 `3.60/8.77 mm`、3 validation `3.94/5.36 mm`），并在提速参数（20/100 mm/s）下完成**木块固定点 10/10 连续验收**（[logs/fixed_10_20261223.csv](file:///D:/iiwa-vision-grasp/logs/fixed_10_20261223.csv)：成功率 10/10、0 滑脱、单次纯执行均值 21.4 s / 最大 22.5 s，达标 ≤30 s 节拍）。阶段 0 剩余验收项：独立物理点定位误差（<20/<25 mm）与随机摆位 ≥27/30 连续统计。
 
 - 机器人：KUKA LBR iiwa 14 R820，Sunrise.OS 1.16.1.9
 - 上位机：Windows + Python 3.12，libiiwa + SmartServo，监听端口 12225
@@ -83,11 +83,11 @@
 
 ### 离线已完成
 
-感知（平面拟合 + 背景差分 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计（含成功试次单独耗时统计）、独立点误差评估、实测姿态模式（`tool_abc_rad` → TCP 与序列），以及执行层的精确 TCP 帧收发封装（`comm_guard`）、自动分步关节复位与可选空夹中止（`--abort-empty-grasp`）。333 个测试全部离线，不连机器人。
+感知（平面拟合 + 背景空洞平面补齐 + 背景差分 + 顶面高度带选点 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计（含成功试次单独耗时统计）、独立点误差评估、实测姿态模式（`tool_abc_rad` → TCP 与序列），以及执行层的精确 TCP 帧收发封装（`comm_guard`）、自动分步关节复位、高空分步竖直摆正脚本（`align_vertical.py`）与可选空夹中止（`--abort-empty-grasp`）。352 个测试全部离线，不连机器人。
 
 ### 待建设
 
-独立物理点误差复核（<20/<25 mm）、固定 10/10 与随机 ≥27/30 连续统计、节拍提速至 ≤30 s、指定放置位关节重规划（避开 A4 限位）、木块 yaw 自动对齐、交付材料。
+独立物理点误差复核（<20/<25 mm）、随机 ≥27/30 连续统计、指定放置位关节重规划（避开 A4 内盲区）、木块 yaw 自动对齐、阶段 1 毛绒玩偶迁移、交付材料。
 
 ---
 
@@ -141,13 +141,14 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── gripper.py           以太网夹爪协议
 │   ├── move_z_close_libiiwa.py   World Z ±50 mm 自检
 │   ├── grasp_run.py         按流水线 JSON 执行完整抓取（含分步复位、空夹检测与台账记录）
+│   ├── align_vertical.py    高空 SLERP 分步摆正到竖直顶抓（消掉 27° 倾角并输出新 SAFE 读数）
 │   ├── comm_guard.py        精确 TCP 帧收发封装（不改上游 libiiwa.py，修复拆包/过读/EOF 误报）
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
 ├── tests/                   全部离线单测（unittest discover -s tests）
 ├── RobotVison/              组内交接参考快照（手眼 GUI / 位姿窗口，不接入主链路，见 SOURCE.md）
 ├── Fast-RUA/                上游 Fast-RUA 源码快照（仅参考，见 SOURCE.md）
 ├── docs/graspgen.md         GraspGen 候选输入格式、转换公式、云端部署与边界（毛绒阶段）
-├── examples/demo_config.json   配置骨架：工具 TCP、实测 ABC 与 12-22 15:43 冻结外参已填（仍缺独立点验收）
+├── examples/demo_config.json   配置骨架：工具 TCP、0.01° 竖直 ABC、12-23 16:01 新机位外参与 20/100 提速参数已填
 ├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
@@ -191,9 +192,9 @@ CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_m
 | `table_plane(points, tol)` | RANSAC 抽平面（100 次迭代）+ SVD 精化，法向朝相机 |
 | `candidate(bg, current, intrinsics, policy)` | 主流程，见下 |
 
-`candidate` 的顺序：拟合桌面 → 同时筛「比背景近」且「高于桌面」的像素 → 开运算去碎点 → 连通域按面积筛 → 只允许 1 个区域（0 个 = 空桌，多个 = 多目标）→ 触边拒抓 → 距离变换量离边界多远 → 5×5 邻域深度方差过滤 → 按「距边界 / 深度稳定度」评分取最高 → 局部中值深度反投影。
+`candidate` 的顺序：拟合桌面 → 同时筛「比背景近」且「高于桌面」的像素 → 开运算去碎点 → 连通域按面积筛 → 只允许 1 个区域（0 个 = 空桌，多个 = 多目标）→ 触边拒抓 → 可选长宽比过滤（`max_aspect`）→ 侧视顶面高度带隔离（`height >= p95 - top_band_mm`，默认 `6 mm`，避免立面面积把选点拉到前缘；顶面过窄时自动回退整块并标 `surface_band="full_fallback"`）→ 距离变换量离边界多远 → 5×5 邻域**桌面法向高度**方差过滤（顶视等价于深度方差，侧视消除视角斜率对顶面的误惩罚）→ 按「距边界 / 平整度 / 距支撑区质心居中」评分取最高 → 局部中值深度反投影。
 
-命中给 `uv_px`、`camera_mm`、`clearance_px`、`depth_std_mm`、`surface_height_mm`、`mask_px`、`roi_invalid_depth_ratio`；拒抓给 `reason`，取值 `table_fit`、`empty`、`multiple_targets`、`clipped_target`、`no_supported_patch`。每个拒抓原因对应一个能定位的约束，不许静默吞掉。
+命中给 `uv_px`、`camera_mm`、`clearance_px`、`depth_std_mm`、`surface_height_mm`、`surface_band`、`top_band_px`、`mask_px`、`roi_invalid_depth_ratio`；拒抓给 `reason`，取值 `table_fit`、`empty`、`multiple_targets`、`clipped_target`、`aspect_out_of_range`、`no_supported_patch`。每个拒抓原因对应一个能定位的约束，不许静默吞掉。
 
 `roi_invalid_depth_ratio` 是 ROI 框内的空洞率上界。真实数字要用人工标注掩膜测——空洞本身不会进入由有效深度生成的掩膜，直接统计会低估。
 
@@ -208,7 +209,8 @@ CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_m
 | `euler_zyx(rotation)` | 转 KUKA A/B/C。内禀 ZYX，等价 `Rotation.from_euler("ZYX")`；含万向锁分支与重建校验 |
 | `tcp_target(surface, yaw, t_grasp_tcp, depth)` | 理论顶抓姿态：工具 Z 朝下 |
 | `approach_from_abc(abc)` | 实测 A/B/C 对应的抓取系 +Z（接近方向） |
-| `tcp_from_surface(surface, abc, t_grasp_tcp, depth)` | 实测姿态主函数：表面点沿接近方向下压 depth 得尖端，再按 abc 反算 TCP |
+| `tilt_from_vertical_deg(abc)` / `nearest_vertical_abc(abc)` | 计算工具相对竖直的倾角，以及保留当前腕部 yaw 的最小旋转竖直顶抓姿态 |
+| `tcp_from_surface(surface, abc, t_grasp_tcp, depth, vertical_depth=False)` | 实测姿态主函数：支持沿接近轴或纯竖直 World −Z 下压 depth，倾斜 >5° 时附告警 |
 | `tcp_from_tip(tip, abc, t_grasp_tcp)` | 实测姿态补偿：给定尖端落点与当前 A/B/C，返回 `T_world_tcp`（现场 27° 倾斜工具用这个） |
 | `tip_from_tcp(t_world_tcp, t_grasp_tcp)` | 上式的逆：由 TCP 位姿反推尖端落点，用于下降到位后的独立核对 |
 

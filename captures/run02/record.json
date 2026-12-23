@@ -23,25 +23,25 @@
   "_intrinsics_source": "SDK 4.2.42 读出，见 reports/2026-12-14.md 与 reports/2026-12-14-record-entry.md",
   "_distortion_note": "出厂读数未带畸变系数，这里按 0 处理（深度图针孔模型）。若用彩色图做棋盘格位姿，且彩色图未与深度图配准，必须改用彩色内参并用 --intrinsics/--distortion 覆盖。",
   "_depth_scale_mm": "相机原始深度值到 mm 的乘数（图漾是 DepthScaleUnit）。SDK 已输出毫米就填 1.0，0.1mm 码值填 0.1；缺这个字段 pipeline 会停在 no_depth_scale",
-  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-22 15:43 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261222_152310_777874/Results/20261222_154350_992423/handeye_result.json（status=validation_consistent，10 train 残差均值 3.82/最大 6.50 mm，3 validation 残差均值 11.66/最大 15.83 mm，robot_executable=false）。会话原数据审校：152507 角点编号 rot90(k=1)、152546 与 154243 的 C 角漏负号（原始留存 sample_orig_*.json）；面板读数均为 World。注意：与 12-15 provisional 相比平移约 80 mm、旋转约 5.4°，用户 12-22 15:47 确认差异源于期间移动过相机位置（结合 14:35 旧外参实抓成功，移动发生在 14:35 之后），故本外参仅对当前相机位置有效，移动前的 14:33 帧与 14:35 抓取不应再拿来交叉核对；仍缺当前相机位置下的独立点(<20/<25 mm)核对与复核抓取，写入后若实抓异常，回滚本字段到 12-15 provisional 或 git 还原。",
+  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-23 16:01 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261223_153715_246023/Results/20261223_155654_686950/handeye_result.json（status=validation_consistent，15 train 残差均值 3.60/最大 8.77 mm，3 validation 残差均值 3.94/最大 5.36 mm，旋转激励奇异值 [1.285,0.840,0.638] rad，robot_executable=false；会话参数 SN 207000120550、8x8 内角点、12.0 mm、flange/World/mm/deg，与 12-22 会话同内参 1280x960）。与 12-22 15:43 冻结外参相比平移差 284.4 mm、旋转差 22.5°，相机中心 (17.8,-127.3,1646.2)→(47.5,363.4,1328.4) mm，判定为期间再次移动过相机位置；本次 T_end_board 相对旧会话翻转 179.4°+平移 81.7 mm（棋盘换向/原点落到对角角点，会话内一致，不影响外参）。离线敏感性：去掉最差 1 组移 4.7 mm/0.82°，去掉最早 5 组移 14.0 mm/1.14°（此时 train 1.58 / val 最大 2.28 mm）。本外参仅对当前相机位置有效，旧 12-22 外参见 git 816c6d6 的 examples/demo_config.json；仍缺当前相机位置下的独立点(<20/<25 mm)核对与复核抓取，写入后若实抓异常，回滚本字段到 git 816c6d6 或整体 git revert。",
   "T_world_camera": [
     [
-      0.9947177741812461,
-      -0.04279822725144314,
-      0.09329984711693896,
-      -176.74671567224567
+      0.9947010960038372,
+      -0.01273237057278055,
+      0.1020177256576642,
+      -178.091902799506
     ],
     [
-      0.06608568506233575,
-      -0.42848711404297457,
-      -0.9011278906620106,
-      1427.7464483362828
+      0.05909931007134949,
+      -0.7411490796408271,
+      -0.6687341125564379,
+      1154.8507228958272
     ],
     [
-      0.07854445847895408,
-      0.9025337139648898,
-      -0.4233953981788086,
-      810.526835854231
+      0.08412491401395633,
+      0.6712197318964584,
+      -0.736469327504542,
+      730.4084778189385
     ],
     [
       0.0,
@@ -105,13 +105,13 @@
     ]
   ],
   "yaw_deg": 0.0,
-  "_tool_abc_rad": "2026-12-22 真机 SAFE 构型的 cartesian_orientation 原始顺序（KUKA A/B/C，内禀 ZYX，弧度），工具 Z≈[0.323,0.321,-0.89]，相对 World -Z 倾斜约 27°。填了它就进入实测姿态模式：抓取/放置 TCP 都按该 A/B/C 用 tcp_from_tip 反算，yaw_deg 被忽略；不填则退回旧的垂直顶抓模式。现场工具姿态变化必须重填。",
+  "_tool_abc_rad": "2026-12-23 竖直 SAFE 构型（A7=+80.38°，yaw=-135°，夹爪正面正对摄像头、两指左右水平张开对齐正方体面；关节 [125.38, 16.67, 0.0, -82.68, 0.0, 80.64, 80.38]°，法兰 [-298.3, 420.0, 571.4] mm，倾角 0.01°，最小余量 37.3°）。保留 tool_abc_rad 字段以沿用 place_mm 底面点反算 place_tcp_mm 的口径。（旧 27° 反折构型备份：tool_abc_rad=[-2.278, 0.471, -3.105]，SAFE=[125.91, 16.28, 7.48, -85.36, 150.25, -79.18, -90.0]）",
   "tool_abc_rad": [
-    -2.278,
-    0.471,
-    -3.105
+    -2.3562,
+    0.0,
+    3.1414
   ],
-  "grasp_depth_mm": 10.0,
+  "grasp_depth_mm": 20.0,
   "_place_mm": "固定放置位，World 坐标 mm（方块底面落点口径，不是 TCP；实测姿态模式下 pipeline.py 按方块高+tool_abc_rad+T_grasp_tcp 反算 transfer 的 TCP 目标）。2026-12-22 两次尝试：原规划 [-136.2,307.2,0.4] 与近点 [-214,355,0.4] 都在纯 Z 下降顶到 A4 限位（最低余量 0.2°）；按用户选择改到抓取点旁 5 mm 偏移处，先用与已成功抓取基本相同的下降路径跑通抓放闭环。指定放置位待手眼冻结与关节重规划后再标定。非示教器实测，放置精度未验收。留 null 只生成到抬升为止的序列",
   "place_mm": [
     -229.0,
@@ -119,29 +119,30 @@
     0.4
   ],
   "plan": {
-    "pre_grasp_mm": 100.0,
+    "pre_grasp_mm": 80.0,
     "lift_mm": 60.0,
-    "descend_mm_s": 5.0,
-    "transfer_mm_s": 50.0,
+    "descend_mm_s": 20.0,
+    "transfer_mm_s": 100.0,
     "close_percent": 0,
     "open_percent": 100,
     "transfer_motion": "lin"
   },
   "source": "recorded",
-  "frame_id": "run02-20261223_123411",
+  "frame_id": "run02-20261223_165426",
   "frames_npz": "frames.npz",
   "thresholds": {
-    "plane_tol_mm": 2,
-    "min_height_mm": 10,
+    "plane_tol_mm": 3,
+    "min_height_mm": 25,
     "min_delta_mm": 8,
     "max_std_mm": 4,
     "min_clearance_px": 3,
-    "min_area_px": 300
+    "min_area_px": 300,
+    "top_band_mm": 10.0
   },
   "roi_xywh": [
-    480,
-    190,
-    160,
-    130
+    300,
+    320,
+    660,
+    420
   ]
 }

@@ -1,0 +1,15 @@
+=== 分步关节 PTP 复位到 SAFE 构型 ===
+[INFO] Waiting for a connection at 192.168.1.182:12225
+  仍在等待回连：已等 10 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+  仍在等待回连：已等 20 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+  仍在等待回连：已等 30 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+  仍在等待回连：已等 40 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+  仍在等待回连：已等 50 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+  仍在等待回连：已等 60 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+[INFO] Connection from 192.168.1.100:18002
+回连耗时 66.5 s
+ERROR: Traceback (most recent call last):
+  File "d:\iiwa-vision-grasp\captures\run02\_home_diag.py", line 66, in <module>
+    raise RuntimeError("机器人未就绪静止")
+RuntimeError: 机器人未就绪静止
+

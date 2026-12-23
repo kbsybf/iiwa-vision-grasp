@@ -1,0 +1,14 @@
+[����] ����ȱ�ڣ�perception_s δʵ�⣬���Ĳ�����ͼ���֪��ʱ
+[����] ����ȱ�ڣ�δ�� from_pose_mm�����Ĳ�����ͼλ�˵� pre_grasp �Ŀ��г�
+[����] ������֪��λ�ϼ� 39.0 s �ѳ� 30 s ���մ��ڣ�δ����perceive��approach��
+�ȴ� smartPAD ���� LibIiwa������ 192.168.1.182:12225�������ȣ��������������ҳһ�£�
+[INFO] Waiting for a connection at 192.168.1.182:12225
+  ���ڵȴ��������ѵ� 10 s��accept �޳�ʱ������û�п������������ϻ����̼�����
+  ���ڵȴ��������ѵ� 20 s��accept �޳�ʱ������û�п������������ϻ����̼�����
+ִ����ֹ���ȴ����� LibIiwa ������ʱ��30 s����ȷ�� smartPAD �� LibIiwa Ӧ�������������ԣ�ʧ������Ϊ ͨ�ţ��ֳ�Ŀ�Ӳ�������� CSV��
+Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\Code\robot\libiiwa\grasp_run.py", line 395, in <module>
+    main()
+  File "D:\iiwa-vision-grasp\Code\robot\libiiwa\grasp_run.py", line 365, in main
+    raise FailureAbort(
+FailureAbort: �ȴ����� LibIiwa ������ʱ��30 s����ȷ�� smartPAD �� LibIiwa Ӧ��������������

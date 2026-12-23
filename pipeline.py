@@ -29,6 +29,9 @@ def _grasp(result, config):
                            "detail": "先按 KUKA 流程测工具 TCP，填入 T_grasp_tcp"}
         return result
     tool_abc = config.get("tool_abc_rad")
+    depth_mode = config.get("grasp_depth_mode", "approach")
+    if depth_mode not in ("approach", "vertical"):
+        raise ValueError("grasp_depth_mode must be approach or vertical")
     place_tcp = None
     if tool_abc is None:
         pose = tcp_target(surface, config.get("yaw_deg", 0.0), config["T_grasp_tcp"],
@@ -37,7 +40,8 @@ def _grasp(result, config):
         # 实测姿态模式：现场工具是 27° 倾斜，plan 必须带真实 A/B/C 才不会被
         # grasp_run 的起点姿态闸门拒绝，也不会把垂直姿态的路径当成已验证路径。
         pose = tcp_from_surface(surface, tool_abc, config["T_grasp_tcp"],
-                                config.get("grasp_depth_mm", 0.0))
+                                config.get("grasp_depth_mm", 0.0),
+                                vertical_depth=(depth_mode == "vertical"))
         pose.setdefault("warnings", [])
         if config.get("yaw_deg") not in (None, 0.0):
             pose["warnings"].append(

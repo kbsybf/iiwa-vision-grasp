@@ -1,0 +1,35 @@
+=== 主链路全自动闭环（分步复位 + 抓放）===
+[INFO] Waiting for a connection at 192.168.1.182:12225
+  仍在等待回连：已等 10 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+[INFO] Connection from 192.168.1.100:18000
+回连耗时 14.5 s
+连上首帧: last_error=Error.NO_ERROR fired=False ready=True active=False joints=[125.9000015258789, 16.299999237060547, 7.5, -85.4000015258789, 150.3000030517578, -79.19999694824219, -90.0] statecheck=[]
+复位起点关节 [deg]: [125.9, 16.28, 7.49, -85.36, 150.25, -79.18, -90.0]
+复位目标关节 [deg]: [125.91, 16.28, 7.48, -85.36, 150.25, -79.18, -90.0]
+每轴差 [deg]: [0.01, 0.0, -0.01, -0.0, -0.0, 0.0, 0.0]
+已在 SAFE 起点，无需复位
+复位后起点姿态偏差 0.03°（闸门 5°）
+>>> 起点校验通过，发送 RUN 确认并执行抓放
+[1/6] pre_grasp: XYZ [mm] [-331.45, 293.05, 278.89] LIN 50 mm/s
+[2/6] descend: XYZ [mm] [-299.2, 325.14, 189.84] LIN 5 mm/s
+[3/6] close: 夹爪到 0%
+[4/6] lift: XYZ [mm] [-318.55, 305.88, 243.27] LIN 5 mm/s
+[5/6] transfer: XYZ [mm] [-291.72, 311.39, 218.43] LIN 50 mm/s
+[6/6] open: 夹爪到 100%
+起点姿态偏差 0.0°（闸门 5°）
+  起点校验通过
+确认运行模式、路径与夹口净空后输入 RUN: 起点姿态偏差 0.0°（闸门 5°）
+  起点校验通过
+执行中止: 移动期间机械臂退出就绪状态 （失败类别 运动 ）
+Traceback (most recent call last):
+  File "d:\iiwa-vision-grasp\captures\run02\_auto_grasp.py", line 164, in <module>
+    completed, note = grasp_run.execute_plan(robot, steps, True, 0, readback)
+                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\grasp_run.py", line 366, in execute_plan
+    state = wait_until(robot, target_m, abc, timeout_s)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "d:\iiwa-vision-grasp\Code\robot\libiiwa\grasp_run.py", line 234, in wait_until
+    raise RuntimeError("移动期间机械臂退出就绪状态")
+RuntimeError: 移动期间机械臂退出就绪状态
+
+台账已写入 result=失败 failure=运动

@@ -1,0 +1,16 @@
+[警告] 节拍缺口：perception_s 未实测，节拍不含采图与感知耗时
+[警告] 节拍缺口：未给 from_pose_mm，节拍不含采图位姿到 pre_grasp 的空行程
+[警告] 节拍已知相位合计 39.0 s 已超 30 s 验收窗口（未含：perceive、approach）
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182:12225（单精度，须与柜侧过程数据页一致）
+[INFO] Waiting for a connection at 192.168.1.182:12225
+[INFO] Connection from 192.168.1.100:18000
+回连耗时 9.2 s
+[1/6] pre_grasp: XYZ [mm] [-328.94, 279.3, 291.4] LIN 50 mm/s
+[2/6] descend: XYZ [mm] [-296.7, 311.39, 202.35] LIN 5 mm/s
+[3/6] close: 夹爪到 0%
+[4/6] lift: XYZ [mm] [-316.05, 292.14, 255.78] LIN 5 mm/s
+[5/6] transfer: XYZ [mm] [-291.72, 311.39, 214.39] LIN 50 mm/s
+[6/6] open: 夹爪到 100%
+起点姿态偏差 0.0°（闸门 5°）
+  起点校验通过
+预览结束。实机执行请加 --execute 并输入 RUN。

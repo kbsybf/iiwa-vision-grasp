@@ -14,6 +14,7 @@ DEFAULTS = {
     "close_percent": 0,
     "open_percent": 100,
     "transfer_motion": "lin",
+    "approach_mode": "tool_z",
     "gripper_settle_s": 3.0,
     # 采图 → 拿到表面点（曝光 + 深度取帧 + 分割）。None 表示待实测，节拍结论随之降级。
     "perception_s": None,
@@ -34,6 +35,8 @@ def _params(overrides):
             raise ValueError(f"{key} must be within 0-100")
     if params["transfer_motion"] not in ("lin", "ptp"):
         raise ValueError("transfer_motion must be lin or ptp")
+    if params["approach_mode"] not in ("tool_z", "world_z"):
+        raise ValueError("approach_mode must be tool_z or world_z")
     for key in ("gripper_settle_s", "perception_s"):
         value = params[key]
         if value is None:
@@ -76,8 +79,14 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_m
     t_world_tcp = validate_rigid(t_world_tcp, "T_world_tcp")
     params, warnings = _params(params)
 
-    pre = t_world_tcp @ translate([0.0, 0.0, -params["pre_grasp_mm"]])
-    lifted = t_world_tcp @ translate([0.0, 0.0, -params["lift_mm"]])
+    if params["approach_mode"] == "world_z":
+        pre = t_world_tcp.copy()
+        pre[:3, 3] = pre[:3, 3] + np.array([0.0, 0.0, params["pre_grasp_mm"]])
+        lifted = t_world_tcp.copy()
+        lifted[:3, 3] = lifted[:3, 3] + np.array([0.0, 0.0, params["lift_mm"]])
+    else:
+        pre = t_world_tcp @ translate([0.0, 0.0, -params["pre_grasp_mm"]])
+        lifted = t_world_tcp @ translate([0.0, 0.0, -params["lift_mm"]])
     steps = [
         _step("pre_grasp", pre, params["transfer_mm_s"]),
         _step("descend", t_world_tcp, params["descend_mm_s"]),

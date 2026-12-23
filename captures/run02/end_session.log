@@ -1,0 +1,11 @@
+=== 收尾：放回方块 → 张开夹爪 → 回初始位 ===
+夹爪开度 = 51 %
+等待 smartPAD 启动 LibIiwa，监听 192.168.1.182 12225
+当前 TCP = [-354.6, 390.8, 279.2]
+距上次抬升位 = 0.06 mm
+下降放回方块，目标 TCP = [-354.6, 390.8, 219.2]
+放回下降: 未到位 err=60.00
+ERROR: Traceback (most recent call last):
+  File "D:\iiwa-vision-grasp\captures\run02\end_session.py", line 120, in <module>
+    raise RuntimeError("放回下降未到位，停止收尾")
+RuntimeError: 放回下降未到位，停止收尾

@@ -1,0 +1,11 @@
+=== 随机摆位连续试次会话启动 ===
+[INFO] Waiting for a connection at 192.168.1.182:12225
+  仍在等待回连：已等 10 s（accept 无超时，进程没有卡死；柜子连上会立刻继续）
+[INFO] Connection from 192.168.1.100:18001
+回连耗时 14.5 s，先复位到 SAFE 起点让机械臂离开视野
+已在 SAFE 起点，无需复位
+已复位到 SAFE，等待逐轮请求
+[1] 中止: unpack requires a buffer of 152 bytes （失败类别 通信 ）
+[1] 台账已写入 result=失败 failure=通信
+[2] 中止: [WinError 10053] 你的主机中的软件中止了一个已建立的连接。 （失败类别 通信 ）
+[2] 台账已写入 result=失败 failure=通信
