@@ -94,6 +94,8 @@ def summarize(rows):
         successes = sum(1 for row in group_rows if row["result"] == "成功")
         errors = [float(row["error_mm"]) for row in group_rows if row["error_mm"] not in ("", None)]
         durations = [float(row["duration_s"]) for row in group_rows if row["duration_s"] not in ("", None)]
+        success_durations = [float(row["duration_s"]) for row in group_rows
+                             if row["result"] == "成功" and row["duration_s"] not in ("", None)]
         failures = {}
         for row in group_rows:
             if row["result"] == "失败":
@@ -112,6 +114,8 @@ def summarize(rows):
             "error_mean_mm": round(statistics.fmean(errors), 2) if errors else None,
             "error_max_mm": round(max(errors), 2) if errors else None,
             "duration_mean_s": round(statistics.fmean(durations), 1) if durations else None,
+            "success_duration_mean_s": round(statistics.fmean(success_durations), 1) if success_durations else None,
+            "success_duration_max_s": round(max(success_durations), 1) if success_durations else None,
         }
     return summary
 

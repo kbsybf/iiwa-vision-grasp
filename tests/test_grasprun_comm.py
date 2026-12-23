@@ -210,5 +210,87 @@ class ConnectionPhaseLoggingTests(unittest.TestCase):
         self.assertIsNone(rows)
 
 
+class ConnectTimeoutTests(unittest.TestCase):
+    """柜侧不回连时必须有超时，不能无声挂死。
+
+    12-22 现场连踩：柜内 LibIiwa 应用停连后，`grasp_run.py` 一直等 accept，
+    终端只有一行"等待连接"，人分不清是卡死还是等柜子。现在等待带心跳与超时，
+    超时按通信类失败落一行 CSV（拒抓也计入总试次）。
+    """
+
+    def test_timeout_is_logged_as_communication(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        target = Path(tmp.name) / "target.json"
+        log = Path(tmp.name) / "trials.csv"
+        target.write_text(json.dumps({
+            "frame_id": "timeout-test",
+            "grasp": {"status": "ok", "xyz_mm": [300.0, 100.0, 650.0]},
+            "plan": {"steps": STEPS, "warnings": []},
+        }), encoding="utf-8")
+        saved_argv = sys.argv
+        with mock.patch.object(grasp_run.netwait, "wait_for_connect",
+                               return_value=(None, 120.0)), \
+                mock.patch.object(grasp_run, "execute_plan",
+                                  side_effect=AssertionError("超时不应进入 execute_plan")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sys.argv = ["grasp_run.py", "--target", str(target),
+                        "--log", str(log), "--group", "固定"]
+            try:
+                with self.assertRaises(grasp_run.FailureAbort) as caught:
+                    grasp_run.main()
+            finally:
+                sys.argv = saved_argv
+        self.assertEqual(caught.exception.failure_class, "通信")
+        self.assertIn("超时", str(caught.exception))
+        rows = read_attempts(log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["result"], "失败")
+        self.assertEqual(rows[0]["failure"], "通信")
+
+    def test_real_wait_timeout_uses_connect_timeout_and_logs_communication(self):
+        """不 mock wait_for_connect：真跑一次短超时，锁住 --connect-timeout 的传递与闭环。
+
+        上一项只验证「拿到 None 之后怎么归因」；这一项把 LibIiwa 换成慢连接，让
+        netwait 真的等到超时返回 None，防止参数没传进 wait_for_connect 仍被旧测试放过。
+        """
+        import time
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        target = Path(tmp.name) / "target.json"
+        log = Path(tmp.name) / "trials.csv"
+        target.write_text(json.dumps({
+            "frame_id": "real-timeout-test",
+            "grasp": {"status": "ok", "xyz_mm": [300.0, 100.0, 650.0]},
+            "plan": {"steps": STEPS, "warnings": []},
+        }), encoding="utf-8")
+
+        class SlowLibIiwa:
+            def __init__(self, **kwargs):
+                time.sleep(0.4)
+                self._communication = mock.Mock()
+
+        saved_argv = sys.argv
+        with mock.patch.object(grasp_run, "LibIiwa", SlowLibIiwa), \
+                mock.patch.object(grasp_run, "execute_plan",
+                                  side_effect=AssertionError("超时不应进入 execute_plan")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            sys.argv = ["grasp_run.py", "--target", str(target),
+                        "--log", str(log), "--group", "固定",
+                        "--connect-timeout", "0.15"]
+            try:
+                with self.assertRaises(grasp_run.FailureAbort) as caught:
+                    grasp_run.main()
+            finally:
+                sys.argv = saved_argv
+        self.assertEqual(caught.exception.failure_class, "通信")
+        self.assertIn("超时", str(caught.exception))
+        rows = read_attempts(log)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["result"], "失败")
+        self.assertEqual(rows[0]["failure"], "通信")
+
+
 if __name__ == "__main__":
     unittest.main()

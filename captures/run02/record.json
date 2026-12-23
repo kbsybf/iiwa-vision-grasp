@@ -23,25 +23,25 @@
   "_intrinsics_source": "SDK 4.2.42 读出，见 reports/2026-12-14.md 与 reports/2026-12-14-record-entry.md",
   "_distortion_note": "出厂读数未带畸变系数，这里按 0 处理（深度图针孔模型）。若用彩色图做棋盘格位姿，且彩色图未与深度图配准，必须改用彩色内参并用 --intrinsics/--distortion 覆盖。",
   "_depth_scale_mm": "相机原始深度值到 mm 的乘数（图漾是 DepthScaleUnit）。SDK 已输出毫米就填 1.0，0.1mm 码值填 0.1；缺这个字段 pipeline 会停在 no_depth_scale",
-  "_T_world_camera": "相机系到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-15 15:xx 按用户授权临时填入 provisional 结果，来源 D:/RobotVison/.../20261215_170426_101178/handeye_result.json，status=provisional_needs_validation、validation=0、robot_executable=false、train max_corner_error=25.45mm（超 20mm 目标）。仅供试识别，不得据此直接下发抓取；补 validation 与独立点验证后必须重填。",
+  "_T_world_camera": "相机系(Texture)到 KUKA World 矩阵，平移单位 mm，列向量左乘。2026-12-22 15:43 按用户明确授权冻结，来源 D:/RobotVison/RobotVison/HandEyeCalibration/Sessions/20261222_152310_777874/Results/20261222_154350_992423/handeye_result.json（status=validation_consistent，10 train 残差均值 3.82/最大 6.50 mm，3 validation 残差均值 11.66/最大 15.83 mm，robot_executable=false）。会话原数据审校：152507 角点编号 rot90(k=1)、152546 与 154243 的 C 角漏负号（原始留存 sample_orig_*.json）；面板读数均为 World。注意：与 12-15 provisional 相比平移约 80 mm、旋转约 5.4°，用户 12-22 15:47 确认差异源于期间移动过相机位置（结合 14:35 旧外参实抓成功，移动发生在 14:35 之后），故本外参仅对当前相机位置有效，移动前的 14:33 帧与 14:35 抓取不应再拿来交叉核对；仍缺当前相机位置下的独立点(<20/<25 mm)核对与复核抓取，写入后若实抓异常，回滚本字段到 12-15 provisional 或 git 还原。",
   "T_world_camera": [
     [
-      0.99689852659996,
-      -0.03494653319457519,
-      0.07051288875454023,
-      -158.04851476535418
+      0.9947177741812461,
+      -0.04279822725144314,
+      0.09329984711693896,
+      -176.74671567224567
     ],
     [
-      0.054460639327236784,
-      -0.34045081071026095,
-      -0.9386838041911639,
-      1507.3327461890665
+      0.06608568506233575,
+      -0.42848711404297457,
+      -0.9011278906620106,
+      1427.7464483362828
     ],
     [
-      0.056809914864382166,
-      0.9396126783437985,
-      -0.33749170103677384,
-      831.607375061613
+      0.07854445847895408,
+      0.9025337139648898,
+      -0.4233953981788086,
+      810.526835854231
     ],
     [
       0.0,
@@ -105,11 +105,17 @@
     ]
   ],
   "yaw_deg": 0.0,
+  "_tool_abc_rad": "2026-12-22 真机 SAFE 构型的 cartesian_orientation 原始顺序（KUKA A/B/C，内禀 ZYX，弧度），工具 Z≈[0.323,0.321,-0.89]，相对 World -Z 倾斜约 27°。填了它就进入实测姿态模式：抓取/放置 TCP 都按该 A/B/C 用 tcp_from_tip 反算，yaw_deg 被忽略；不填则退回旧的垂直顶抓模式。现场工具姿态变化必须重填。",
+  "tool_abc_rad": [
+    -2.278,
+    0.471,
+    -3.105
+  ],
   "grasp_depth_mm": 10.0,
-  "_place_mm": "固定放置位，World 坐标 mm（方块底面落点口径，不是 TCP；_place.py 会加方块高+工具补偿算 TCP）。2026-12-22 离线图像规划，非示教器实测，放置精度未验收。留 null 只生成到抬升为止的序列",
+  "_place_mm": "固定放置位，World 坐标 mm（方块底面落点口径，不是 TCP；实测姿态模式下 pipeline.py 按方块高+tool_abc_rad+T_grasp_tcp 反算 transfer 的 TCP 目标）。2026-12-22 两次尝试：原规划 [-136.2,307.2,0.4] 与近点 [-214,355,0.4] 都在纯 Z 下降顶到 A4 限位（最低余量 0.2°）；按用户选择改到抓取点旁 5 mm 偏移处，先用与已成功抓取基本相同的下降路径跑通抓放闭环。指定放置位待手眼冻结与关节重规划后再标定。非示教器实测，放置精度未验收。留 null 只生成到抬升为止的序列",
   "place_mm": [
-    -136.2,
-    307.2,
+    -229.0,
+    378.1,
     0.4
   ],
   "plan": {
@@ -122,7 +128,7 @@
     "transfer_motion": "lin"
   },
   "source": "recorded",
-  "frame_id": "run02-20261222_121523",
+  "frame_id": "run02-20261223_123411",
   "frames_npz": "frames.npz",
   "thresholds": {
     "plane_tol_mm": 2,
@@ -130,12 +136,12 @@
     "min_delta_mm": 8,
     "max_std_mm": 4,
     "min_clearance_px": 3,
-    "min_area_px": 40
+    "min_area_px": 300
   },
   "roi_xywh": [
-    380,
-    0,
-    260,
-    240
+    480,
+    190,
+    160,
+    130
   ]
 }

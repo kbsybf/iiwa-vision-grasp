@@ -82,6 +82,26 @@ class AttemptLogTests(unittest.TestCase):
         self.assertIsNone(pose_error_mm([1, 2, 3], []))
         self.assertIsNone(pose_error_mm([1, 2], [1, 2, 3]))
 
+    def test_success_duration_is_not_diluted_by_fast_failures(self):
+        # 复现 12-23 随机组：4 次快速失败（0–0.8 s）把全试次均值拉低到 13.5 s，
+        # 但唯一一次成功试次真实耗时 66.0 s；success_duration_* 只统计成功试次。
+        for d in (0.8, 0.6, 0.0, 0.0):
+            append_attempt(self.path, row(group="随机", result="失败", failure="通信",
+                                          error="", duration_s=d))
+        append_attempt(self.path, row(group="随机", result="成功", failure="无",
+                                      error=0.03, duration_s=66.0))
+        summary = summarize(read_attempts(self.path))["随机"]
+        self.assertEqual(summary["duration_mean_s"], 13.5)
+        self.assertEqual(summary["success_duration_mean_s"], 66.0)
+        self.assertEqual(summary["success_duration_max_s"], 66.0)
+
+    def test_success_duration_is_none_when_no_successes(self):
+        append_attempt(self.path, row(group="固定", result="失败", failure="运动",
+                                      error="", duration_s=5.0))
+        summary = summarize(read_attempts(self.path))["固定"]
+        self.assertIsNone(summary["success_duration_mean_s"])
+        self.assertIsNone(summary["success_duration_max_s"])
+
 
 if __name__ == "__main__":
     unittest.main()

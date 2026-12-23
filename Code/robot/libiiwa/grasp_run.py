@@ -22,9 +22,12 @@ from gripper import (OPENING_INDEX, gripper_request, opening_percent)  # noqa: E
 from libiiwa import (ControlInterface, ControlMode, ExecutionType, LibIiwa,  # noqa: E402
                      MotionType)
 from move_z_close_libiiwa import (PC_IP, PC_PORT, checked_state, near_pose,  # noqa: E402
-                                  require_accepted)
+                                 require_accepted)
 from netcfg import DOUBLE_PRECISION  # noqa: E402
+import comm_guard  # noqa: E402
+import netwait  # noqa: E402
 import statecheck  # noqa: E402
+
 
 # Same 14-byte frame as gripper.OPEN, with the opening byte free.
 GRIPPER_FRAME = bytes.fromhex("FF FE FD FC 01 06 02 01 00 64 00 00 00 FB")
@@ -42,6 +45,93 @@ ORIENT_GATE_DEG = 5.0
 # 起点必须不低于抓取点高度：桌面抓取只能自上而下接近，起点在抓取面以下
 # 说明工具已经在桌面/工件下面，此时去 pre_grasp 是先向上穿出来。0 是地板值，不是安全余量。
 START_ABOVE_GRASP_MM = 0.0
+# 自动回起点：RUN 后用关节 PTP 复位到现场验证过的高位安全构型（姿态与 plan 一致）。
+# 关节空间各轴独立插值，避免笛卡尔 LIN 大角度转向触发未预演扫描；目标构型本身
+# 必须余量充足，复位后再过原有 5° 起点闸门，不放宽闸门。
+HOME_JOINT_MIN_MARGIN_DEG = 10.0
+HOME_JOINT_SPEED_REL = 0.05
+HOME_JOINT_TIMEOUT_S = 60.0
+HOME_JOINT_TOL_DEG = 0.5
+# 12-22 现场实测：一次 PTP 跨 47° 回 SAFE 会被柜侧拒绝，6 步插值（约 8°/步）稳定通过。
+# 这里按最大单轴跨度自动分步，每步不超过 HOME_MAX_STEP_DEG；终步连续静止确认消除
+# 到位后 has_active_motion 偶发回弹一帧导致的误中止。
+HOME_MAX_STEP_DEG = 10.0
+HOME_SETTLE_SAMPLES = 2
+
+
+def joint_margins_deg(state):
+    joints = np.degrees(np.asarray(state["joint_position"], dtype=float))
+    return [limit - abs(value)
+            for value, limit in zip(joints, statecheck.JOINT_LIMIT_DEG)]
+
+
+def home_to_joints(robot, joints_deg, timeout_s=HOME_JOINT_TIMEOUT_S,
+                   max_step_deg=HOME_MAX_STEP_DEG):
+    """关节 PTP 把 7 轴带到给定安全构型（度），返回到位后的 state。
+
+    目标角度本身就越限或余量不足时先拒绝，不下发任何指令；若当前关节距目标跨度
+    较大（> max_step_deg），自动在关节空间均匀分步插值，避免大跨度一步 PTP 被
+    控制柜拒绝；终步连续确认静止后再复核余量，异常/超时主动发 command_stop()。
+    """
+    target = np.radians(np.asarray(joints_deg, dtype=float))
+    if target.shape != (7,) or not np.all(np.isfinite(target)):
+        raise ValueError("home joints 必须是 7 个有限角度（度）")
+    if not np.isfinite(max_step_deg) or max_step_deg <= 0:
+        raise ValueError("max_step_deg 必须是正数")
+    for index, (value, limit) in enumerate(
+            zip(np.degrees(target), statecheck.JOINT_LIMIT_DEG), 1):
+        margin = limit - abs(value)
+        if margin < HOME_JOINT_MIN_MARGIN_DEG:
+            raise ValueError(f"复位目标 A{index}={value:.1f}° 余量仅 {margin:.1f}°，"
+                             f"低于 {HOME_JOINT_MIN_MARGIN_DEG:g}° 下限")
+
+    start = checked_state(robot)
+    q0 = np.asarray(start["joint_position"], dtype=float)
+    max_delta_deg = float(np.max(np.abs(np.degrees(target - q0))))
+    num_steps = max(1, int(np.ceil(max_delta_deg / float(max_step_deg))))
+
+    tolerance = np.radians(HOME_JOINT_TOL_DEG)
+    require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_PTP), "设置 PTP（复位）")
+    require_accepted(robot.set_desired_joint_velocity_rel(HOME_JOINT_SPEED_REL), "设置关节速度")
+
+    state = start
+    for step_idx in range(1, num_steps + 1):
+        waypoint = q0 + (target - q0) * (step_idx / num_steps)
+        label = (f"下发关节复位 ({step_idx}/{num_steps})"
+                 if num_steps > 1 else "下发关节复位")
+        needed_settled = HOME_SETTLE_SAMPLES if step_idx == num_steps else 1
+        try:
+            require_accepted(robot.command_joint_position(waypoint), label)
+            deadline = monotonic() + timeout_s
+            settled = 0
+            arrived = False
+            while monotonic() < deadline:
+                state = checked_state(robot)
+                if not state["is_ready_to_move"]:
+                    raise RuntimeError("关节复位期间机械臂退出就绪状态")
+                q = np.asarray(state["joint_position"], dtype=float)
+                if not state["has_active_motion"] and np.max(np.abs(q - waypoint)) < tolerance:
+                    settled += 1
+                    if settled >= needed_settled:
+                        arrived = True
+                        break
+                    sleep(0.05)
+                else:
+                    settled = 0
+                    sleep(0.15)
+            if not arrived:
+                raise RuntimeError(f"{timeout_s:.0f} 秒内未确认关节复位到位")
+        except (RuntimeError, KeyboardInterrupt):
+            try:
+                robot.command_stop()
+            except Exception as error:
+                print(f"复位停止请求未确认 {error}")
+            raise
+
+    margins = joint_margins_deg(state)
+    if min(margins) < HOME_JOINT_MIN_MARGIN_DEG:
+        raise RuntimeError(f"复位后关节余量不足 {min(margins):.1f}°")
+    return state
 
 
 def orientation_error_deg(state_abc, plan_abc):
@@ -176,7 +266,8 @@ def failure_class(error):
     return "夹持" if "夹爪" in str(error) else "运动"
 
 
-def execute_plan(robot, steps, execute, tool_index=0, readback=None):
+def execute_plan(robot, steps, execute, tool_index=0, readback=None, home_joints=None,
+                 abort_empty_grasp=False):
     """Return (completed, note). readback is filled in place so a mid-run failure keeps
     whatever was already measured — that is what makes failure attribution possible."""
     if readback is None:
@@ -221,9 +312,11 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
     state = checked_state(robot)
     problems = gate(state)
     if not execute:
+        if home_joints is not None:
+            print(f"  已启用自动复位：执行时输入 RUN 后先关节 PTP 复位到 {home_joints}° 再过起点闸门")
         print("预览结束。实机执行请加 --execute 并输入 RUN。")
         return False, ""
-    if problems:
+    if problems and home_joints is None:
         raise RuntimeError("起点校验未通过，未下发任何运动指令")
 
     if input("确认运行模式、路径与夹口净空后输入 RUN: ").strip().upper() != "RUN":
@@ -233,6 +326,10 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
     require_accepted(robot.set_control_interface(ControlInterface.CONTROL_INTERFACE_STANDARD), "设置标准接口")
     require_accepted(robot.set_control_mode(ControlMode.CONTROL_MODE_POSITION), "设置位置控制")
     require_accepted(robot.set_execution_type(ExecutionType.EXECUTION_TYPE_ASYNCHRONOUS), "设置异步执行")
+
+    if home_joints is not None:
+        print(f"自动复位：关节 PTP 到 {home_joints}°（现场验证的安全起点构型）")
+        home_to_joints(robot, home_joints)
 
     state = checked_state(robot)
     if state["has_active_motion"] or not state["is_ready_to_move"]:
@@ -251,7 +348,13 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None):
                 if value > step["gripper_percent"] + SETTLE_TOLERANCE:
                     print(f"  夹爪停在 {value}%，说明指间有物体")
                 else:
+                    readback["empty_grasp_suspect"] = True
                     print(f"  夹爪合到 {value}%，指间可能是空的，需目视确认")
+                    if abort_empty_grasp:
+                        message = (f"合爪回读 {value}% <= 目标 {step['gripper_percent']}% + "
+                                   f"{SETTLE_TOLERANCE}%，判定疑似空夹")
+                        print(f"警告：{message}，中止后续抬升与转移")
+                        raise FailureAbort(message + "，记夹持", "夹持")
             continue
         require_accepted(robot.set_motion_type(motion_constant(step["motion"])), f"设置 {step['motion']}")
         require_accepted(robot.set_desired_cartesian_velocity(step["speed_mm_s"] / 1000.0), "设置速度")
@@ -297,8 +400,12 @@ def log_attempt(path, grasp_xyz, readback, group, duration_s, ok, failure, note)
     error = pose_error_mm(grasp_xyz, actual)
     extras = []
     if readback.get("opening_after_lift") is not None:
-        extras.append(f"抬升后开度={readback['opening_after_lift']}%")
-    if readback.get("slip"):
+        lift_tag = f"抬升后开度={readback['opening_after_lift']}%"
+        if lift_tag not in note:
+            extras.append(lift_tag)
+    if readback.get("empty_grasp_suspect") and "疑似空夹" not in note:
+        extras.append("疑似空夹")
+    if readback.get("slip") and "抬升中开度变化>5%" not in note:
         extras.append("抬升中开度变化>5%")
     append_attempt(path, {
         "time": datetime.now().isoformat(timespec="seconds"),
@@ -329,9 +436,25 @@ def main():
     parser.add_argument("--log", type=Path, help="追加试次记录 CSV")
     parser.add_argument("--group", choices=("固定", "随机"), help="写日志时必填：本轮属于固定点还是随机摆位")
     parser.add_argument("--note", default="", help="写入记录的备注")
+    parser.add_argument("--connect-timeout", type=float, default=120.0,
+                        help="等待柜内 LibIiwa 回连的秒数；<=0 表示一直等")
+    parser.add_argument("--home-joints", default=None,
+                        help="RUN 确认后先用关节 PTP 复位到 7 个角度（度，逗号分隔）的安全起点构型，"
+                             "再过 5° 起点闸门；不填则要求起点已在 plan 姿态")
+    parser.add_argument("--abort-empty-grasp", action="store_true",
+                        help="合爪开度 <= 目标开度+5%% 时判定空夹并中止后续抬升/转移，记为失败/夹持"
+                             "（适合刚性木块连测，防空夹记成成功）")
     args = parser.parse_args()
     if args.log and not args.group:
         parser.exit(2, "写试次记录必须用 --group 说明是固定点还是随机摆位\n")
+    home_joints = None
+    if args.home_joints is not None:
+        try:
+            home_joints = [float(v) for v in args.home_joints.replace(";", ",").split(",")]
+        except ValueError:
+            parser.exit(2, "--home-joints 需要 7 个逗号分隔的角度（度）\n")
+        if len(home_joints) != 7:
+            parser.exit(2, f"--home-joints 需要 7 个角度（度），实际 {len(home_joints)} 个\n")
 
     payload = json.loads(args.target.read_text(encoding="utf-8-sig"))
     grasp = payload.get("grasp") or {}
@@ -350,14 +473,34 @@ def main():
     robot = None
     try:
         try:
-            robot = LibIiwa(ip=args.ip, port=args.port, double_precision=args.double)
+            # accept() 没有超时：柜子不连时进程一直挂着且终端一片安静，现场分不清
+            # "卡死"和"等柜子"。netwait 把等待放进后台线程，主线程按秒报时，
+            # 超时按通信类失败记一行 CSV（拒抓也计入总试次）。
+            timeout = args.connect_timeout if args.connect_timeout > 0 else None
+            robot, waited = netwait.wait_for_connect(
+                lambda: LibIiwa(ip=args.ip, port=args.port, double_precision=args.double),
+                timeout=timeout, beat=10.0)
+            if robot is None:
+                raise FailureAbort(
+                    f"等待柜内 LibIiwa 回连超时（{waited:.0f} s）："
+                    "确认 smartPAD 上 LibIiwa 应用已启动后重试", "通信")
+            print(f"回连耗时 {waited:.1f} s")
             robot._communication.set_timeout(2.5)
+            comm_guard.install_exact_framing(robot)
+        except FailureAbort:
+            raise
         except Exception as error:
             # 回连阶段（bind 失败、等 accept 出错、设超时失败）与运动中通信异常同属通信层。
             # 放在 try 之外时这一轮既没有 CSV 行也没有归类：拒抓不计入总试次（验收要求计），
             # 30 次连续统计的通信失败被静默漏掉，成功率被高估。
             raise FailureAbort(f"回连阶段失败：{error}", "通信") from error
-        completed, readback_note = execute_plan(robot, steps, args.execute, args.tool, readback)
+        extra_kwargs = {}
+        if home_joints is not None:
+            extra_kwargs["home_joints"] = home_joints
+        if args.abort_empty_grasp:
+            extra_kwargs["abort_empty_grasp"] = True
+        completed, readback_note = execute_plan(robot, steps, args.execute, args.tool,
+                                                readback, **extra_kwargs)
     except Exception as error:
         category = failure_class(error)
         print(f"执行中止：{error}（失败类别记为 {category}；现场目视不符请更正 CSV）")

@@ -4,7 +4,7 @@
 
 **渐进路线**：先抓形状规则的小木块，把链路、手眼和 TCP 精度打透；再升级到毛绒玩偶，处理柔性变形与深度缺失。两阶段共用同一套代码，只换阈值和验收重点。
 
-**当前定位**：执行层已在实机跑通，视觉、位姿、序列三层离线可跑；工具 TCP 已实测，主链路已支持按实测 `tool_abc_rad` 生成 27° 倾斜姿态的 plan（否则起点姿态闸门会拒绝），手眼外参仍是 provisional、未过 validation 闸门。12-22 已用临时脚本完成一次抓放程序闭环，但无试次 CSV、无独立点误差，不作为验收通过。
+**当前定位**：执行层已在实机跑通，视觉、位姿、序列三层离线可跑；工具 TCP 已实测，主链路已支持按实测 `tool_abc_rad` 生成 27° 倾斜姿态的 plan（否则起点姿态闸门会拒绝）。12-22 15:43 移动相机后重标的手眼外参已按授权冻结写入 `examples/demo_config.json`（10 train + 3 validation，`status=validation_consistent`），12-22 晚与 12-23 凌晨已用主链路在新外参下跑通固定与随机抓放闭环并写入 `trials.csv`（当前 20 条）；但仍缺独立物理点误差（<20/<25 mm）正式验收，且固定 10/10、随机 ≥27/30 与 ≤30 s 节拍尚未达标。
 
 - 机器人：KUKA LBR iiwa 14 R820，Sunrise.OS 1.16.1.9
 - 上位机：Windows + Python 3.12，libiiwa + SmartServo，监听端口 12225
@@ -83,11 +83,11 @@
 
 ### 离线已完成
 
-感知（平面拟合 + 背景差分 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计、独立点误差评估，以及实测姿态模式（`tool_abc_rad` → TCP 与序列）。306 个测试全部离线，不连机器人。
+感知（平面拟合 + 背景差分 + 候选评分）、位姿链合成、六步动作序列、六分类试次日志与统计（含成功试次单独耗时统计）、独立点误差评估、实测姿态模式（`tool_abc_rad` → TCP 与序列），以及执行层的精确 TCP 帧收发封装（`comm_guard`）、自动分步关节复位与可选空夹中止（`--abort-empty-grasp`）。333 个测试全部离线，不连机器人。
 
 ### 待建设
 
-手眼 validation 与独立点复核（外参仍 provisional）、实拍帧参数整定、试次 CSV 与连续 30 次统计、指定放置位关节重规划、木块 yaw 自动对齐、交付材料。
+独立物理点误差复核（<20/<25 mm）、固定 10/10 与随机 ≥27/30 连续统计、节拍提速至 ≤30 s、指定放置位关节重规划（避开 A4 限位）、木块 yaw 自动对齐、交付材料。
 
 ---
 
@@ -136,17 +136,18 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 │   ├── handeye_session.py   手眼采集会话：追加/覆盖检查/生成输入
 │   ├── handeye.py           Eye-to-Hand 解算（AX=XB）+ 残差/粗差/退化检查 + 冻结闸门
 │   └── graspgen.py          GraspGen 6-DoF 候选接入：相机系米制 → T_world_tcp（毛绒阶段）
-├── Code/robot/libiiwa/      联调包（三个原脚本 + 一个新执行入口）
+├── Code/robot/libiiwa/      联调包（三个原脚本 + 执行入口与通信/自检封装）
 │   ├── read_iiwa.py         读关节角与法兰位姿
 │   ├── gripper.py           以太网夹爪协议
 │   ├── move_z_close_libiiwa.py   World Z ±50 mm 自检
-│   ├── grasp_run.py         按流水线 JSON 执行完整抓取
+│   ├── grasp_run.py         按流水线 JSON 执行完整抓取（含分步复位、空夹检测与台账记录）
+│   ├── comm_guard.py        精确 TCP 帧收发封装（不改上游 libiiwa.py，修复拆包/过读/EOF 误报）
 │   └── requirements.txt     numpy 1.26.4 + scipy 1.13.1
 ├── tests/                   全部离线单测（unittest discover -s tests）
 ├── RobotVison/              组内交接参考快照（手眼 GUI / 位姿窗口，不接入主链路，见 SOURCE.md）
 ├── Fast-RUA/                上游 Fast-RUA 源码快照（仅参考，见 SOURCE.md）
 ├── docs/graspgen.md         GraspGen 候选输入格式、转换公式、云端部署与边界（毛绒阶段）
-├── examples/demo_config.json   配置骨架：工具 TCP 与实测 ABC 已填，手眼外参仍 provisional
+├── examples/demo_config.json   配置骨架：工具 TCP、实测 ABC 与 12-22 15:43 冻结外参已填（仍缺独立点验收）
 ├── examples/camera_fm851_e2.json  FM851-E2 出厂内参冻结（1280×960，12-15）
 ├── requirements-offline.txt    numpy + opencv（离线部分只依赖这两个）
 └── README.md
@@ -172,7 +173,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 | --- | --- |
 | `append_attempt(path, row)` | 校验并追加一行 |
 | `read_attempts(path)` | 读回全部行 |
-| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、耗时、失败类别分布（误差列为执行残差，非验收定位偏差，见下） |
+| `summarize(rows)` | 按固定/随机分组统计成功率、误差均值与最大值、全试次与成功试次耗时（`success_duration_mean_s` / `success_duration_max_s`）、失败类别分布（误差列为执行残差，非验收定位偏差，见下） |
 
 分组口径写在 `TARGETS`：固定组 10 次全成，随机组 ≥30 次且 ≥90%。样本不够时 `pass=false`，`enough_trials` 单独给出。
 
@@ -323,7 +324,8 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 
 1. **夹爪不许等到「开度 == 目标」**。合爪到 0% 时指间夹着 30 mm 的木块，物理上到不了 0%，示例脚本的 `set_and_verify_opening` 会一直等到超时报错。这里的判定改成：**到达目标（空夹），或在「不等于指令前开度」的开度上连续三次读数不变（被物体挡住）**，都算就位，并打印实际开度。指令前那次读数必须先读——帧发出到手指动起来之间有一段静止，把这段静止当成稳定，会让合爪以原开度报成功。
 2. **抬升后复读一次开度**。开度变化超过 5% 说明在滑脱，立即中止后续转移，抛 `FailureAbort` 并按**掉落放置**记失败（不再只打警告后记为成功）。文档说得很清楚：开度回读不能单独证明夹住了，但它是唯一可程序化的旁证。
-3. **通信类异常单独归因**。回连超时（`TimeoutError`/`socket.timeout`）、连接断开（`ConnectionError`）和运动中偶发短包（`struct.error`）记**通信**，不再兜底成运动；有显式类别时仍以显式类别为准，夹爪指令异常仍是夹持。**回连阶段**（`LibIiwa` 构造里的 bind/accept、设置 socket 超时）的失败同样包成 `FailureAbort(..., "通信")` 并写一行 `失败/通信` 到 CSV（带 `--log` 时），而不是在 try 之外冒泡漏记——拒抓也计入总试次。
+3. **通信类异常单独归因与精确 TCP 帧收发**。回连超时（`TimeoutError`/`socket.timeout`）、连接断开（`ConnectionError`）和运动中偶发短包（`struct.error`）记**通信**，不再兜底成运动；有显式类别时仍以显式类别为准，夹爪指令异常仍是夹持。**回连阶段**（`LibIiwa` 构造里的 bind/accept、设置 socket 超时）的失败同样包成 `FailureAbort(..., "通信")` 并写一行 `失败/通信` 到 CSV（带 `--log` 时），而不是在 try 之外冒泡漏记——拒抓也计入总试次。回连由 `netwait.wait_for_connect` 承载：每 10 s 报一次已等待时长，`--connect-timeout` 默认 120 s（`<=0` 表示一直等），超时按「通信」落一行 CSV，不再无声挂死。连上后由 `comm_guard.install_exact_framing()` 接管实例收发（不改动上游钉死的 `libiiwa.py`），按单/双精度精确字节数（152/304 B）循环拼包并用 `sendall` 发送，避免拆包/越界过读触发 `struct.error`，对端断开则明确报 `ConnectionResetError`。
+4. **分步关节复位与可选空夹中止**。`--home-joints` 经 `home_to_joints()` 按最大单轴步长 `10°` 自动插值分步复位（避开大跨度一步 PTP 被柜侧拒绝），终步连续两帧静止确认吸收 `has_active_motion` 偶发回弹，并在异常/超时时主动 `command_stop()`。合爪开度 `<= 目标+5%` 时在 `note` 中标记 `疑似空夹`；传 `--abort-empty-grasp` 可在抬升前立刻中止并按 `失败/夹持` 落账（适合刚性木块批测）。
 
 只做保持姿态的平移，序列里出现姿态变化会拒绝执行。
 
@@ -389,7 +391,7 @@ python move_z_close_libiiwa.py --execute          # 手放急停上，输 RUN
 python grasp_run.py --target 结果.json --execute --group 固定 --log ..\..\..\trials.csv
 ```
 
-`grasp_run.py` 不带 `--execute` 只打印步骤表，不下发运动指令。写日志必须带 `--group 固定|随机`，避免两组数据混在一起统计。
+`grasp_run.py` 不带 `--execute` 只打印步骤表，不下发运动指令，但预览同样要回连读起点状态并过起点校验；柜子不连时按 `--connect-timeout`（默认 120 s）报时并超时退出。写日志必须带 `--group 固定|随机`，避免两组数据混在一起统计。
 
 ---
 

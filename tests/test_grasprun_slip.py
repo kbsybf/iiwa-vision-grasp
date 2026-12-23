@@ -181,5 +181,74 @@ class MainLoggingTests(unittest.TestCase):
             self.assertEqual(float(rows[0]["opening_percent"]), 42.0)
 
 
+class EmptyGraspAndNoteTests(unittest.TestCase):
+    def test_empty_grasp_suspect_is_tagged_when_abort_disabled(self):
+        robot = FakeRobot()
+        readback = {}
+        with mock.patch.object(grasp_run, "move_gripper", return_value=0), \
+                mock.patch.object(grasp_run, "opening_percent", return_value=0), \
+                mock.patch("builtins.input", return_value="RUN"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            completed, note = grasp_run.execute_plan(robot, STEPS, True, readback=readback)
+        self.assertTrue(completed)
+        self.assertTrue(readback.get("empty_grasp_suspect"))
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "trials.csv"
+            grasp_run.log_attempt(log, [300.0, 100.0, 650.0], readback, "固定", 12.0, True, "无", note)
+            rows = read_attempts(log)
+            self.assertIn("疑似空夹", rows[0]["note"])
+            # 抬升后开度=0% 不再在 note 里重复出现两次
+            self.assertEqual(rows[0]["note"].count("抬升后开度=0%"), 1)
+
+    def test_abort_empty_grasp_stops_before_lift_and_classifies_as_gripper(self):
+        robot = FakeRobot()
+        moves = []
+        original_move = robot.command_cartesian_pose
+
+        def track_move(xyz, abc):
+            moves.append(list(xyz))
+            return original_move(xyz, abc)
+
+        robot.command_cartesian_pose = track_move
+        readback = {}
+        with mock.patch.object(grasp_run, "move_gripper", return_value=0), \
+                mock.patch.object(grasp_run, "opening_percent", return_value=0), \
+                mock.patch("builtins.input", return_value="RUN"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(grasp_run.FailureAbort) as caught:
+                grasp_run.execute_plan(robot, STEPS, True, readback=readback, abort_empty_grasp=True)
+        self.assertEqual(caught.exception.failure_class, "夹持")
+        self.assertIn("疑似空夹", str(caught.exception))
+        # 只执行了 pre_grasp 和 descend，没有执行 lift（避免空抓还浪费时间抬升转移）
+        self.assertEqual(len(moves), 2)
+        self.assertTrue(readback.get("empty_grasp_suspect"))
+
+    def test_abort_empty_grasp_allows_grasped_object_to_continue(self):
+        robot = FakeRobot()
+        readback = {}
+        with mock.patch.object(grasp_run, "move_gripper", return_value=55), \
+                mock.patch.object(grasp_run, "opening_percent", return_value=55), \
+                mock.patch("builtins.input", return_value="RUN"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            completed, note = grasp_run.execute_plan(
+                robot, STEPS, True, readback=readback, abort_empty_grasp=True)
+        self.assertTrue(completed)
+        self.assertFalse(readback.get("empty_grasp_suspect", False))
+        self.assertIn("抬升后开度=55%", note)
+
+    def test_cli_help_renders_without_format_error(self):
+        saved_argv = sys.argv
+        buf = io.StringIO()
+        try:
+            sys.argv = ["grasp_run.py", "--help"]
+            with contextlib.redirect_stdout(buf):
+                with self.assertRaises(SystemExit) as caught:
+                    grasp_run.main()
+        finally:
+            sys.argv = saved_argv
+        self.assertEqual(caught.exception.code, 0)
+        self.assertIn("--abort-empty-grasp", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
