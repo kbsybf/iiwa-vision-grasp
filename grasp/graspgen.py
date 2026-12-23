@@ -17,8 +17,14 @@ ZMQ 服务上跑，本模块只消费导出的候选 JSON（格式见 docs/grasp
     T_world_grasp  = T_world_camera @ T_camera_grasp
     T_world_tcp    = T_world_grasp @ T_grasp_tcp
 
-T_world_camera 必须是从 Depth 光学系到 World 的矩阵（pipeline 用 world_camera_matrix 折入
-T_texture_depth），因为发给 GraspGen 的点云就是从 Depth 像素反投影出来的同一套坐标。
+发给 GraspGen 的点云是从 Depth 像素反投影出来的，所以变换到 World 时必须用
+Depth→World 的有效矩阵。配置里的 ``T_world_camera`` 与 ``pipeline.py`` 同义，是
+在手眼板图像（Texture 系）上解出的 Texture→World 外参；当同时给出 ``T_texture_depth``
+（出厂 Texture→Depth）时，``world_camera_matrix`` 会把 ``inv(T_texture_depth)``
+折进去，得到本模块要用的 Depth→World。不要把已经折好的 Depth→World 矩阵再填进
+``T_world_camera`` 并同时保留 ``T_texture_depth``——那会把基线逆变换乘两次，在本机
+实测基线下 0.65 m 处偏约 55 mm、1.25 m 处偏约 85 mm。只有手眼本身就在 Depth 系
+求解、且不提供 ``T_texture_depth`` 时，才直接填 Depth→World 矩阵。
 
 本模块只做坐标换算、顶抓倾角过滤、置信度阈值与排序；桌面间隙、手指碰撞、可达性与夹爪
 实测开口仍未校核——候选不是验收通过的目标，最终真值仍看独立点误差与 30 次连续测试。

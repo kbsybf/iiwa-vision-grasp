@@ -290,7 +290,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 
 ### grasp/graspgen.py — GraspGen 6-DoF 候选接入（毛绒阶段，默认不启用）
 
-把云端 GraspGen ZMQ 服务导出的候选 JSON（相机系、米）转成本仓库的 `T_world_tcp`，供 `grasp.sequence.plan` 使用。上游约定：4×4 位姿是夹爪 base link、+Z 接近、+X 闭合、base→指尖 = `depth`；本仓库抓取系 Y 为两指张开方向，所以先 `@ translate(0,0,depth) @ Rz(-90° + yaw_offset)` 再走 `T_world_camera → T_grasp_tcp`。不加载模型、不依赖 torch/pyzmq；完整格式、云端启动与未做项见 `docs/graspgen.md`。
+把云端 GraspGen ZMQ 服务导出的候选 JSON（相机系、米）转成本仓库的 `T_world_tcp`，供 `grasp.sequence.plan` 使用。上游约定：4×4 位姿是夹爪 base link、+Z 接近、+X 闭合、base→指尖 = `depth`；本仓库抓取系 Y 为两指张开方向，所以先 `@ translate(0,0,depth) @ Rz(-90° + yaw_offset)` 再走 `world_camera_matrix(T_world_camera, T_texture_depth) → T_grasp_tcp`（配置的 `T_world_camera` 与 `pipeline.py` 同义为 Texture→World 手眼外参，给出 `T_texture_depth` 时其逆被折入；不要把已折好的 Depth→World 再配 `T_texture_depth` 造成双重折入）。不加载模型、不依赖 torch/pyzmq；完整格式、云端启动与未做项见 `docs/graspgen.md`。
 
 | 函数 | 作用 |
 | --- | --- |
