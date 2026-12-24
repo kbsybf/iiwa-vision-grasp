@@ -78,19 +78,50 @@ cd D:/iiwa-vision-grasp
 - 候选字段：`T_world_grasp`、`T_world_tcp`、`xyz_mm`、`xyz_m`、`abc_rad`、`grasp_index`、`confidence`、`tilt_deg`；`--with-plan` 用最高分候选接 `grasp.sequence.plan`。
 - `examples/demo_config.json` 的 `T_world_camera` 仍是 provisional（validation=0），拿它转换真实候选只用于调试，不是验收。
 
-## 4. 云端 GPU 部署（上游流程）
+## 4. 云端 GPU 部署与第一阶段竖直验证（端到端）
 
-1. 租 GPU 机器（显存以上游说明与实测为准），clone GraspGen 并按 `docker/build.sh` 或 uv 安装（PyTorch + `pointnet2_ops`）。
-2. 从 Hugging Face 下载 `GraspGenModels`（含 `graspgen_robotiq_2f_140.yml` 等 checkpoint 配置）。
-3. 启动 ZMQ 服务端：
+为避免在本地 Windows `.venv` 混装 `pyzmq`/`msgpack`/`torch`，仓库提供了两段式桥接：
+- **云端机器**跑 `tools/graspgen_cloud_proxy.py`（把同机 `graspgen_server.py` 的 ZMQ 服务包成仅监听 `127.0.0.1:5557` 的 JSON HTTP 接口）；
+- **本地上位机**通过 SSH 隧道转发 `5557`，直接用现有 `.venv` 跑 `tools/graspgen_bridge.py`（零新增依赖），自动完成「目标前景点云提取（米、无质心平移）→ 云端推理 → 竖直顶抓投影 + A7 对齐 → 输出可直接喂 `grasp_run.py --align-a7` 的 JSON」。
+
+1. **云端 GPU 机器**：clone GraspGen 并安装（PyTorch + `pointnet2_ops`），下载 Hugging Face `GraspGenModels` 权重；将本仓库 `tools/graspgen_cloud_proxy.py` 拷到云端，在两个终端启动：
 
    ```bash
+   # 终端 1：上游 ZMQ 服务
    python client-server/graspgen_server.py \
        --gripper_config /path/to/GraspGenModels/checkpoints/graspgen_robotiq_2f_140.yml --port 5556
+
+   # 终端 2：轻量 HTTP 代理（仅绑定本机回环）
+   python graspgen_cloud_proxy.py --zmq-port 5556 --http-port 5557
    ```
 
-   再用 SSH 隧道把 `5556` 转发到本机（与 Fast-RUA 的 `48710`/`18300` 同一思路）。
-4. 用第 2 节脚本导出 JSON；本仓库 `.venv` 只跑 `grasp.graspgen` 做转换与过滤。
+2. **本地 Windows 上位机建 SSH 隧道**（并可用 `/health` 自检）：
+
+   ```powershell
+   ssh -N -L 5557:127.0.0.1:5557 <user>@<cloud-host>
+   ```
+
+3. **本地一键端到端推理与规划（第一阶段竖直顶抓）**：
+
+   ```powershell
+   # 先用真实帧做离线 --mode mock 链路自检（无需云端）
+   .venv\Scripts\python.exe tools\graspgen_bridge.py `
+       --record captures\run02\record.json --mode mock `
+       --out captures\run02\target_graspgen_mock.json
+
+   # 接云端 GPU 实跑（先采好最新帧 record.json）
+   .venv\Scripts\python.exe tools\graspgen_bridge.py `
+       --record captures\run02\record.json --mode http --url http://127.0.0.1:5557 `
+       --save-raw captures\run02\graspgen_raw.json `
+       --out captures\run02\target_graspgen.json
+
+   # 离线或真机预览（不加 --execute 绝不动臂）
+   .venv\Scripts\python.exe Code\robot\libiiwa\grasp_run.py `
+       --target captures\run02\target_graspgen.json --align-a7
+   ```
+
+- 第一阶段 `to_vertical_executable`（对应 `python -m grasp.graspgen --executable`）会保留 GraspGen 在 World 系预测的指尖接触点 `tip_mm`，过滤低置信度、`raw_tilt_deg > 15°`、`tip_z < 5 mm`（防撞桌）和超出 A7 限位的候选，把闭合轴投影到 World XY 并按 180° 并行夹爪对称性复用实机已验证的 `tool_abc_rad` + `--align-a7` 链路。
+- 若实测发现 GraspGen 闭合轴与实机夹爪存在固定安装偏角，可通过 `--yaw-offset-deg` 显式标定补偿。
 
 ## 5. 没做 / 仍需真机与实测
 

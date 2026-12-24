@@ -60,7 +60,7 @@ def _largest_component(mask):
 
 
 def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_xywh=None,
-              return_surface_points=False):
+              return_surface_points=False, return_target_points=False):
     """Locate one target and return its camera-frame point in millimetres.
 
     depth_scale_mm 是相机原始码值到毫米的乘数（图漾的 DepthScaleUnit）：输出已是毫米
@@ -202,5 +202,47 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
         pts_mask = cleaned if int(cleaned.sum()) >= 25 else support
         pts_valid = pts_mask & np.isfinite(z) & (z > 0)
         result["_surface_points_cam_mm"] = ray[pts_valid] * z[pts_valid, None]
+    if return_target_points:
+        # 完整前景目标掩膜内的有效深度点（Depth 光学系，mm），供 GraspGen 等 3D 抓取模型使用。
+        tgt_valid = target & np.isfinite(z) & (z > 0)
+        result["_target_points_cam_mm"] = ray[tgt_valid] * z[tgt_valid, None]
     return result
+
+
+def extract_target_cloud(background, current, intrinsics, policy, depth_scale_mm=1.0,
+                         roi_xywh=None, max_points=4096, seed=42):
+    """提取单个目标在 Depth 光学系下的原始米制点云 (N, 3) float32，不做质心平移。
+
+    复用 ``candidate()`` 的全部闸门（桌面拟合、单目标、防截断、支撑窗），把完整目标
+    掩膜内的 3D 点换算为米（mm / 1000）并按需确定性下采样，直接满足 GraspGen 输入约定。
+    """
+    if max_points is not None and (type(max_points) is not int or max_points <= 0):
+        raise ValueError("max_points must be a positive integer or None")
+    res = candidate(background, current, intrinsics, policy,
+                    depth_scale_mm=depth_scale_mm, roi_xywh=roi_xywh,
+                    return_target_points=True)
+    pts_mm = res.pop("_target_points_cam_mm", None)
+    if res.get("status") != "candidate":
+        return {"status": "reject", "reason": res.get("reason", "no_candidate"),
+                "candidate": res}
+    if pts_mm is None or len(pts_mm) == 0:
+        return {"status": "reject", "reason": "empty_cloud", "candidate": res}
+    pts_m = (np.asarray(pts_mm, dtype=np.float64) / 1000.0).astype(np.float32)
+    raw_count = int(len(pts_m))
+    if max_points is not None and raw_count > max_points:
+        rng = np.random.default_rng(int(seed))
+        idx = rng.choice(raw_count, size=max_points, replace=False)
+        idx.sort()
+        pts_m = pts_m[idx]
+    return {
+        "status": "ok",
+        "points_m": pts_m,
+        "num_points_raw": raw_count,
+        "num_points": int(len(pts_m)),
+        "camera_centroid_m": pts_m.mean(axis=0).astype(float).tolist(),
+        "surface_height_mm": res["surface_height_mm"],
+        "camera_mm": res["camera_mm"],
+        "roi_xywh": res["roi_xywh"],
+        "candidate": res,
+    }
 

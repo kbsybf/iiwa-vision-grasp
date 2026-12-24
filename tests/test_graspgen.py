@@ -10,8 +10,11 @@ from pathlib import Path
 
 import numpy as np
 
-from grasp.graspgen import DEMO_CONFIG, demo_data, main, parse_result, to_targets
+from grasp.graspgen import (DEMO_CONFIG, demo_data, main, parse_result,
+                            to_targets, to_vertical_executable)
 from grasp.pose import euler_zyx, translate, validate_rigid, world_camera_matrix
+from perception.plush import extract_target_cloud
+from pipeline import DEMO_CONFIG as PIPELINE_DEMO_CONFIG, demo as pipeline_demo
 
 
 class ParseResultTests(unittest.TestCase):
@@ -244,6 +247,152 @@ class CliTests(unittest.TestCase):
             code, _, err = self.run_main(["--input", str(result_file), "--config", str(config_file)])
         self.assertEqual(code, 2)
         self.assertIn("unit must be 'm'", err)
+
+
+class VerticalExecutableTests(unittest.TestCase):
+    def _real_cell_config(self):
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "examples" / "demo_config.json")
+                         .read_text("utf-8-sig"))
+        return cfg
+
+    def _make_world_grasp_in_cam(self, cfg, tip_world_mm, closing_yaw_deg,
+                                 tilt_deg=0.0, depth_m=0.195):
+        t_wc = world_camera_matrix(cfg["T_world_camera"], cfg.get("T_texture_depth"))
+        t_cw = np.linalg.inv(t_wc)
+        c, s = math.cos(math.radians(closing_yaw_deg)), math.sin(math.radians(closing_yaw_deg))
+        r_yaw = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        r_top = r_yaw @ np.diag([1.0, -1.0, -1.0])
+        if tilt_deg:
+            ct, st = math.cos(math.radians(tilt_deg)), math.sin(math.radians(tilt_deg))
+            r_w = r_top @ np.array([[1.0, 0.0, 0.0], [0.0, ct, -st], [0.0, st, ct]])
+        else:
+            r_w = r_top
+        base_w = np.asarray(tip_world_mm, dtype=float) - r_w[:, 2] * (depth_m * 1000.0)
+        t_w = np.eye(4)
+        t_w[:3, :3] = r_w
+        t_w[:3, 3] = base_w
+        p_cam = t_cw @ t_w
+        p_cam[:3, 3] /= 1000.0
+        return p_cam.tolist()
+
+    def test_vertical_executable_preserves_tip_and_aligns_a7(self):
+        cfg = self._real_cell_config()
+        tip = [-280.0, 410.0, 30.0]
+        data = {
+            "source": "graspgen",
+            "frame": "camera_depth_optical",
+            "unit": "m",
+            "gripper": {"name": "robotiq_2f_140", "depth_m": 0.195, "max_opening_m": 0.136},
+            "grasps": [
+                self._make_world_grasp_in_cam(cfg, tip, closing_yaw_deg=35.0, tilt_deg=6.0),
+                self._make_world_grasp_in_cam(cfg, [-280.0, 410.0, 2.0], closing_yaw_deg=10.0),
+                self._make_world_grasp_in_cam(cfg, tip, closing_yaw_deg=10.0, tilt_deg=25.0),
+            ],
+            "confidences": [0.91, 0.99, 0.95],
+        }
+        res = to_vertical_executable(data, cfg, frame_id="gg-test-01", object_height_mm=50.0)
+        self.assertEqual(res["status"], "candidate")
+        self.assertEqual(res["frame_id"], "gg-test-01")
+        self.assertEqual(res["graspgen"]["accepted"], 1)
+        self.assertEqual(res["graspgen"]["rejected"]["table_z"], 1)
+        self.assertEqual(res["graspgen"]["rejected"]["tilt"], 1)
+
+        g = res["grasp"]
+        self.assertEqual(g["status"], "ok")
+        self.assertTrue(g["snapped_vertical"])
+        self.assertAlmostEqual(g["raw_tilt_deg"], 6.0, delta=0.1)
+        self.assertLessEqual(g["tilt_deg"], 0.1)
+        np.testing.assert_allclose(g["tip_mm"], tip, atol=1e-4)
+        self.assertAlmostEqual(g["auto_yaw"]["delta_yaw_deg"], 35.0, delta=0.1)
+        self.assertAlmostEqual(g["auto_yaw"]["target_a7_deg"], 80.38 - 35.0, delta=0.1)
+        self.assertEqual([s["name"] for s in res["plan"]["steps"]],
+                         ["pre_grasp", "descend", "close", "lift", "transfer", "open"])
+        self.assertIn("place_tcp_mm", g)
+
+        # 输出可直接通过 grasp_run.plan_a7_alignment 与 5° 起点闸门（转完 A7 后）
+        import sys
+        libiiwa_dir = str(Path(__file__).resolve().parents[1] / "Code" / "robot" / "libiiwa")
+        if libiiwa_dir not in sys.path:
+            sys.path.insert(0, libiiwa_dir)
+        import grasp_run
+        from libiiwa import Error
+        state = {
+            "joint_position": np.radians([125.38, 16.67, 0.0, -82.68, 0.0, 80.64, 80.38]),
+            "cartesian_position": np.array([-0.298, 0.420, 0.571]),
+            "cartesian_orientation": np.array(cfg["tool_abc_rad"]),
+            "is_ready_to_move": True,
+            "has_active_motion": False,
+            "has_fired_condition": False,
+            "last_error": Error.NO_ERROR,
+        }
+        align = grasp_run.plan_a7_alignment(state, res["plan"]["steps"][0]["abc_rad"])
+        self.assertAlmostEqual(align["delta_yaw_deg"], 35.0, delta=0.2)
+        self.assertAlmostEqual(align["target_a7_deg"], 45.38, delta=0.2)
+
+    def test_vertical_executable_blocks_when_base_tool_tilted(self):
+        cfg = self._real_cell_config()
+        cfg["tool_abc_rad"] = [-2.278, 0.471, -3.105]
+        res = to_vertical_executable(demo_data(), cfg)
+        self.assertEqual(res["status"], "blocked")
+        self.assertEqual(res["reason"], "tool_not_vertical")
+        self.assertEqual(res["grasp"]["status"], "blocked")
+
+
+class TargetCloudAndBridgeTests(unittest.TestCase):
+    def test_extract_target_cloud_returns_raw_metres_without_centering(self):
+        bg, cur = pipeline_demo()
+        cloud = extract_target_cloud(
+            bg, cur, PIPELINE_DEMO_CONFIG["intrinsics"],
+            PIPELINE_DEMO_CONFIG["thresholds"], depth_scale_mm=1.0, max_points=200)
+        self.assertEqual(cloud["status"], "ok")
+        pts = cloud["points_m"]
+        self.assertEqual(pts.dtype, np.float32)
+        self.assertEqual(pts.shape, (200, 3))
+        self.assertGreater(cloud["num_points_raw"], 200)
+        # Depth=650 mm -> Z ≈ 0.65 m，未做质心平移归零。
+        self.assertAlmostEqual(float(pts[:, 2].mean()), 0.65, delta=0.01)
+
+    def test_bridge_mock_mode_end_to_end(self):
+        import sys
+        tools_dir = str(Path(__file__).resolve().parents[1] / "tools")
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import graspgen_bridge
+
+        cfg = json.loads((Path(__file__).resolve().parents[1] / "examples" / "demo_config.json")
+                         .read_text("utf-8-sig"))
+        bg, cur = pipeline_demo()
+        rec = dict(PIPELINE_DEMO_CONFIG)
+        rec.update({
+            "T_world_camera": cfg["T_world_camera"],
+            "T_texture_depth": cfg["T_texture_depth"],
+            "T_grasp_tcp": cfg["T_grasp_tcp"],
+            "tool_abc_rad": cfg["tool_abc_rad"],
+            "place_mm": cfg["place_mm"],
+            "plan": cfg["plan"],
+            "frames_npz": "frames.npz",
+            "frame_id": "bridge-mock-01",
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            np.savez_compressed(tmp_path / "frames.npz", background_mm=bg, current_mm=cur)
+            rec_path = tmp_path / "record.json"
+            out_path = tmp_path / "target_gg.json"
+            cloud_path = tmp_path / "points_m.npy"
+            rec_path.write_text(json.dumps(rec), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = graspgen_bridge.main([
+                    "--record", str(rec_path), "--mode", "mock",
+                    "--save-cloud", str(cloud_path),
+                    "--out", str(out_path), "--mock-yaw-deg", "25",
+                ])
+            self.assertEqual(code, 0)
+            self.assertTrue(cloud_path.exists())
+            saved = json.loads(out_path.read_text("utf-8"))
+            self.assertEqual(saved["status"], "candidate")
+            self.assertTrue(saved["_mock"])
+            self.assertEqual(saved["grasp"]["status"], "ok")
+            self.assertAlmostEqual(saved["grasp"]["auto_yaw"]["delta_yaw_deg"], 25.0, delta=0.2)
 
 
 if __name__ == "__main__":
