@@ -56,12 +56,19 @@ DEFAULT_VERTICAL_POLICY = {
     "max_candidates": 20,
     "depth_mismatch_warn_mm": 10.0,
     "min_tip_z_mm": 5.0,
+    "tip_depth_offset_mm": 0.0,
     "max_base_tilt_deg": 5.0,
     "base_closing_axis_world_deg": 0.0,
     "base_a7_deg": 80.38,
     "max_abs_a7_deg": 165.0,
     "max_delta_deg": None,
     "yaw_offset_deg": 0.0,
+    # 可选：传入实测 World 点云时启用 AG-95 指垫区实心宽度与防顶边浅抓过滤（默认 None 关闭）。
+    "min_local_span_mm": None,
+    "max_local_span_mm": None,
+    "max_local_half_mm": None,
+    "max_tip_z_quantile": None,
+    "min_pregrasp_clearance_mm": None,
 }
 
 ALLOWED_UNITS = ("m",)
@@ -269,8 +276,8 @@ def _vertical_policy(overrides, config):
             policy[key] = auto_yaw_cfg[key]
     policy.update(overrides or {})
     for key in ("max_tilt_deg", "min_confidence", "depth_mismatch_warn_mm",
-                "min_tip_z_mm", "max_base_tilt_deg", "base_closing_axis_world_deg",
-                "max_abs_a7_deg", "yaw_offset_deg"):
+                "min_tip_z_mm", "tip_depth_offset_mm", "max_base_tilt_deg",
+                "base_closing_axis_world_deg", "max_abs_a7_deg", "yaw_offset_deg"):
         policy[key] = _finite_number(policy[key], key)
     if policy["base_a7_deg"] is not None:
         policy["base_a7_deg"] = _finite_number(policy["base_a7_deg"], "base_a7_deg")
@@ -278,6 +285,16 @@ def _vertical_policy(overrides, config):
         policy["max_delta_deg"] = _finite_number(policy["max_delta_deg"], "max_delta_deg")
         if policy["max_delta_deg"] < 0:
             raise ValueError("max_delta_deg must be non-negative")
+    for key in ("min_local_span_mm", "max_local_span_mm", "max_local_half_mm",
+                "min_pregrasp_clearance_mm"):
+        if policy[key] is not None:
+            policy[key] = _finite_number(policy[key], key)
+            if policy[key] < 0:
+                raise ValueError(f"{key} must be non-negative")
+    if policy["max_tip_z_quantile"] is not None:
+        policy["max_tip_z_quantile"] = _finite_number(policy["max_tip_z_quantile"], "max_tip_z_quantile")
+        if not 0.0 < policy["max_tip_z_quantile"] <= 1.0:
+            raise ValueError("max_tip_z_quantile must be within (0, 1]")
     if not 0.0 <= policy["max_tilt_deg"] <= 180.0:
         raise ValueError("max_tilt_deg must be within 0-180")
     if not 0.0 <= policy["min_confidence"] <= 1.0:
@@ -291,7 +308,26 @@ def _vertical_policy(overrides, config):
     return policy
 
 
-def to_vertical_executable(data, config, policy=None, frame_id=None, object_height_mm=None):
+def _local_cloud_span(pts_world_mm, tip_xy, tip_z_mm, closing_deg, pad_height_mm=34.0,
+                      band_half_mm=15.0):
+    """统计沿候选闭合轴、AG-95 指垫高度区间 [tip_z, tip_z + pad_height] 内的实测点云宽度。"""
+    c1, s1 = math.cos(math.radians(closing_deg)), math.sin(math.radians(closing_deg))
+    axis = np.array([c1, s1], dtype=float)
+    perp = np.array([-s1, c1], dtype=float)
+    rel = pts_world_mm[:, :2] - np.asarray(tip_xy, dtype=float)
+    z_lo = max(float(tip_z_mm), 15.0)
+    z_hi = float(tip_z_mm) + float(pad_height_mm)
+    band = (np.abs(rel @ perp) <= band_half_mm) & (pts_world_mm[:, 2] >= z_lo) & (pts_world_mm[:, 2] <= z_hi)
+    count = int(band.sum())
+    if count < 20:
+        return {"span_mm": 0.0, "max_half_mm": float("inf"), "band_points": count}
+    proj = rel[band] @ axis
+    p5, p95 = float(np.percentile(proj, 5)), float(np.percentile(proj, 95))
+    return {"span_mm": p95 - p5, "max_half_mm": max(abs(p5), abs(p95)), "band_points": count}
+
+
+def to_vertical_executable(data, config, policy=None, frame_id=None, object_height_mm=None,
+                           cloud_world_mm=None):
     """第一阶段验证：把 GraspGen 候选投影到竖直顶抓，输出可直接给 grasp_run --align-a7 执行的 JSON。
 
     做法：
@@ -347,7 +383,19 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
             f"相差 {gripper['depth_mm'] - measured_mm:+.1f} mm，接触点会整体偏移")
 
     tip_local = np.array([0.0, 0.0, gripper["depth_mm"], 1.0], dtype=float)
-    rejected = {"confidence": 0, "tilt": 0, "table_z": 0, "a7_limit": 0, "max_candidates": 0}
+    pts_w = None
+    max_raw_tip_z = None
+    cloud_max_z = None
+    if cloud_world_mm is not None:
+        pts_w = np.asarray(cloud_world_mm, dtype=float)
+        if pts_w.ndim != 2 or pts_w.shape[1] != 3 or len(pts_w) == 0:
+            raise ValueError("cloud_world_mm must have shape (N, 3)")
+        cloud_max_z = float(pts_w[:, 2].max())
+        if policy["max_tip_z_quantile"] is not None:
+            max_raw_tip_z = float(np.quantile(pts_w[:, 2], policy["max_tip_z_quantile"]))
+
+    rejected = {"confidence": 0, "tilt": 0, "table_z": 0, "a7_limit": 0,
+                "local_span": 0, "shallow_tip": 0, "max_candidates": 0}
     accepted = []
     total = len(parsed["grasps_mm"])
 
@@ -365,7 +413,11 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
             rejected["tilt"] += 1
             continue
 
-        tip_world = (world_p @ tip_local)[:3]
+        raw_tip_world = (world_p @ tip_local)[:3]
+        if max_raw_tip_z is not None and float(raw_tip_world[2]) > max_raw_tip_z + 1e-9:
+            rejected["shallow_tip"] += 1
+            continue
+        tip_world = raw_tip_world - np.array([0.0, 0.0, policy["tip_depth_offset_mm"]], dtype=float)
         if float(tip_world[2]) < policy["min_tip_z_mm"] - 1e-9:
             rejected["table_z"] += 1
             continue
@@ -376,6 +428,21 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
             continue
         desired_deg = (math.degrees(math.atan2(float(closing_world[1]), float(closing_world[0])))
                        + policy["yaw_offset_deg"]) % 180.0
+
+        local_span_info = None
+        if pts_w is not None and any(
+                policy[k] is not None for k in ("min_local_span_mm", "max_local_span_mm", "max_local_half_mm")):
+            local_span_info = _local_cloud_span(pts_w, tip_world[:2], float(tip_world[2]), desired_deg)
+            if policy["min_local_span_mm"] is not None and local_span_info["span_mm"] < policy["min_local_span_mm"]:
+                rejected["local_span"] += 1
+                continue
+            if policy["max_local_span_mm"] is not None and local_span_info["span_mm"] > policy["max_local_span_mm"]:
+                rejected["local_span"] += 1
+                continue
+            if policy["max_local_half_mm"] is not None and local_span_info["max_half_mm"] > policy["max_local_half_mm"]:
+                rejected["local_span"] += 1
+                continue
+
         picked = choose_wrist_yaw_deg(
             desired_deg,
             policy["base_closing_axis_world_deg"],
@@ -392,13 +459,15 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
         effective_abc = rotate_abc_world_z(tool_abc, delta_deg)
         t_world_tcp = tcp_from_tip(tip_world, effective_abc, t_grasp_tcp)
         t_world_grasp = pose_from_xyz_abc(tip_world, effective_abc)
-        accepted.append({
+        item = {
             "grasp_index": index,
             "confidence": confidence,
             "raw_tilt_deg": round(raw_tilt, 2),
             "tilt_deg": round(tilt_from_vertical_deg(effective_abc), 2),
             "snapped_vertical": True,
+            "raw_tip_mm": raw_tip_world.tolist(),
             "tip_mm": tip_world.tolist(),
+            "tip_depth_offset_mm": policy["tip_depth_offset_mm"],
             "desired_closing_axis_world_deg": round(desired_deg, 2),
             "delta_yaw_deg": round(delta_deg, 2),
             "target_a7_deg": (None if picked["target_a7_deg"] is None
@@ -408,7 +477,11 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
             "xyz_mm": t_world_tcp[:3, 3].tolist(),
             "xyz_m": (t_world_tcp[:3, 3] / 1000.0).tolist(),
             "abc_rad": euler_zyx(t_world_tcp[:3, :3]),
-        })
+        }
+        if local_span_info is not None:
+            item["local_span_mm"] = round(local_span_info["span_mm"], 1)
+            item["local_max_half_mm"] = round(local_span_info["max_half_mm"], 1)
+        accepted.append(item)
 
     accepted.sort(key=lambda item: (-item["confidence"], abs(item["delta_yaw_deg"]), item["grasp_index"]))
     if len(accepted) > policy["max_candidates"]:
@@ -461,7 +534,9 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
         "xyz_m": top["xyz_m"],
         "abc_rad": top["abc_rad"],
         "tool_abc_rad": list(top["abc_rad"]),
+        "raw_tip_mm": top["raw_tip_mm"],
         "tip_mm": top["tip_mm"],
+        "tip_depth_offset_mm": top["tip_depth_offset_mm"],
         "tilt_deg": top["tilt_deg"],
         "raw_tilt_deg": top["raw_tilt_deg"],
         "confidence": top["confidence"],
@@ -484,7 +559,16 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
     if place_tcp is not None:
         grasp_payload["place_tcp_mm"] = place_tcp
 
-    step_plan = plan(top["T_world_tcp"], place, config.get("plan"), place_tcp_mm=place_tcp)
+    plan_cfg = dict(config.get("plan") or {})
+    if cloud_max_z is not None and policy["min_pregrasp_clearance_mm"] is not None:
+        needed_pre = (cloud_max_z + policy["min_pregrasp_clearance_mm"]) - float(top["tip_mm"][2])
+        cur_pre = float(plan_cfg.get("pre_grasp_mm", 80.0))
+        if needed_pre > cur_pre:
+            plan_cfg["pre_grasp_mm"] = round(needed_pre, 1)
+            grasp_warnings.append(
+                f"目标最高点 Z={cloud_max_z:.1f} mm，自动将 pre_grasp_mm 由 {cur_pre:g} 抬高至 "
+                f"{plan_cfg['pre_grasp_mm']:g} mm 以保证指尖净空 >= {policy['min_pregrasp_clearance_mm']:g} mm")
+    step_plan = plan(top["T_world_tcp"], place, plan_cfg or None, place_tcp_mm=place_tcp)
     return {
         "status": "candidate",
         "source": UPSTREAM_SOURCE,
@@ -550,6 +634,9 @@ def main(argv=None):
                         help="可选：目标高度 mm（用于 --executable 模式下 place_mm 反算）")
     parser.add_argument("--min-tip-z-mm", type=float, default=DEFAULT_VERTICAL_POLICY["min_tip_z_mm"],
                         help="--executable 模式下允许的最低抓点 Z（mm，防撞桌，默认 5）")
+    parser.add_argument("--tip-depth-offset-mm", type=float,
+                        default=DEFAULT_VERTICAL_POLICY["tip_depth_offset_mm"],
+                        help="--executable 模式下沿 World -Z 下压偏置（mm，如 AG-95 指垫中点 17.0）")
     parser.add_argument("--base-closing-axis-deg", type=float, default=None,
                         help="--executable 模式下 SAFE 基础闭合轴在 World XY 的角度（度，默认 0）")
     parser.add_argument("--base-a7-deg", type=float, default=None,
@@ -582,6 +669,7 @@ def main(argv=None):
                 "max_candidates": args.max_candidates,
                 "yaw_offset_deg": args.yaw_offset_deg,
                 "min_tip_z_mm": args.min_tip_z_mm,
+                "tip_depth_offset_mm": args.tip_depth_offset_mm,
             }
             if args.base_closing_axis_deg is not None:
                 vpolicy["base_closing_axis_world_deg"] = args.base_closing_axis_deg

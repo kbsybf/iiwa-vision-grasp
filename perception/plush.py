@@ -210,19 +210,72 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
 
 
 def extract_target_cloud(background, current, intrinsics, policy, depth_scale_mm=1.0,
-                         roi_xywh=None, max_points=4096, seed=42):
+                         roi_xywh=None, max_points=4096, seed=42, group_close_px=0):
     """提取单个目标在 Depth 光学系下的原始米制点云 (N, 3) float32，不做质心平移。
 
-    复用 ``candidate()`` 的全部闸门（桌面拟合、单目标、防截断、支撑窗），把完整目标
+    默认复用 ``candidate()`` 的全部闸门（桌面拟合、单目标、防截断、支撑窗），把完整目标
     掩膜内的 3D 点换算为米（mm / 1000）并按需确定性下采样，直接满足 GraspGen 输入约定。
+
+    当 ``group_close_px > 0``（如毛绒玩偶存在深色毛缝/眼睛空洞导致单目标被拆成多块时），
+    先在前景掩膜上做 ``group_close_px`` 椭圆闭运算聚类连通域（只用于分组，不引入假深度点），
+    若聚类后唯一或取最大主目标，则保留该组内全部真实有效前景点。
     """
     if max_points is not None and (type(max_points) is not int or max_points <= 0):
         raise ValueError("max_points must be a positive integer or None")
+    if type(group_close_px) is not int or group_close_px < 0:
+        raise ValueError("group_close_px must be a non-negative integer")
+
     res = candidate(background, current, intrinsics, policy,
                     depth_scale_mm=depth_scale_mm, roi_xywh=roi_xywh,
                     return_target_points=True)
     pts_mm = res.pop("_target_points_cam_mm", None)
-    if res.get("status") != "candidate":
+    if res.get("status") != "candidate" and group_close_px > 0 and res.get("reason") == "multiple_targets":
+        # 毛绒玩偶深色毛缝常在深度图产生 5-15 px 空洞把单目标拆碎；仅在分组阶段闭运算合并。
+        scale = float(depth_scale_mm)
+        bg, z = (np.asarray(a, dtype=float) * scale for a in (background, current))
+        ox = oy = 0
+        if roi_xywh is not None:
+            x, y, w, h = (int(v) for v in roi_xywh)
+            ox, oy = x, y
+            bg, z = bg[y:y+h, x:x+w], z[y:y+h, x:x+w]
+        intrinsic_roi = (intrinsics[0], intrinsics[1], intrinsics[2] - ox, intrinsics[3] - oy)
+        ray = rays(z.shape, intrinsic_roi)
+        bg_ok = np.isfinite(bg) & (bg > 0)
+        plane = table_plane(ray[bg_ok] * bg[bg_ok, None], policy["plane_tol_mm"])
+        if plane is None:
+            return {"status": "reject", "reason": "table_fit", "candidate": res}
+        n, d = plane
+        rdn = ray @ n
+        plane_z = np.where(rdn < -1e-6, -d / np.where(rdn < -1e-6, rdn, -1.0), np.nan)
+        bg_ref = np.where(bg_ok, bg, plane_z)
+        z_ok = np.isfinite(z) & (z > 0)
+        valid = z_ok & np.isfinite(bg_ref) & (bg_ref > 0)
+        clean = np.where(valid, z, 0.0)
+        height = rdn * clean + d
+        raw = valid & ((bg_ref - clean) > policy["min_delta_mm"]) & (height > policy["min_height_mm"])
+        mask = cv2.morphologyEx(raw.astype("uint8"), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        ksize = group_close_px | 1
+        grouped = cv2.morphologyEx(
+            mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ksize, ksize)))
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(grouped)
+        ids = np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= policy["min_area_px"]) + 1
+        if len(ids) != 1:
+            return {"status": "reject", "reason": "empty" if len(ids) == 0 else "multiple_targets",
+                    "candidate": res}
+        target = (labels == ids[0]) & (mask > 0)
+        if np.any(target[[0, -1], :]) or np.any(target[:, [0, -1]]):
+            return {"status": "reject", "reason": "clipped_target", "candidate": res}
+        pts_mm = ray[target] * z[target, None]
+        roi = [int(value) + offset for value, offset in zip(stats[ids[0], :4], (ox, oy, 0, 0))]
+        res = {
+            "status": "candidate",
+            "surface_height_mm": float(np.percentile(height[target], 95)),
+            "camera_mm": np.median(pts_mm, axis=0).tolist(),
+            "roi_xywh": roi,
+            "grouped_fragments": True,
+            "mask_px": int(target.sum()),
+        }
+    elif res.get("status") != "candidate":
         return {"status": "reject", "reason": res.get("reason", "no_candidate"),
                 "candidate": res}
     if pts_mm is None or len(pts_mm) == 0:
@@ -243,6 +296,7 @@ def extract_target_cloud(background, current, intrinsics, policy, depth_scale_mm
         "surface_height_mm": res["surface_height_mm"],
         "camera_mm": res["camera_mm"],
         "roi_xywh": res["roi_xywh"],
+        "grouped_fragments": bool(res.get("grouped_fragments", False)),
         "candidate": res,
     }
 

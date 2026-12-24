@@ -337,8 +337,101 @@ class VerticalExecutableTests(unittest.TestCase):
         self.assertEqual(res["reason"], "tool_not_vertical")
         self.assertEqual(res["grasp"]["status"], "blocked")
 
+    def test_tip_depth_offset_shifts_z_and_enforces_table_clearance(self):
+        cfg = self._real_cell_config()
+        data = {
+            "source": "graspgen",
+            "frame": "camera_depth_optical",
+            "unit": "m",
+            "gripper": {"name": "robotiq_2f_140", "depth_m": 0.195, "max_opening_m": 0.136},
+            "grasps": [
+                self._make_world_grasp_in_cam(cfg, [-280.0, 410.0, 51.0], closing_yaw_deg=125.0, tilt_deg=6.0),
+                self._make_world_grasp_in_cam(cfg, [-280.0, 410.0, 20.0], closing_yaw_deg=125.0, tilt_deg=2.0),
+            ],
+            "confidences": [0.75, 0.95],
+        }
+        res = to_vertical_executable(
+            data, cfg,
+            policy={"tip_depth_offset_mm": 17.0, "min_tip_z_mm": 5.0},
+            object_height_mm=51.0,
+        )
+        self.assertEqual(res["status"], "candidate")
+        # 20.0 - 17.0 = 3.0 < 5.0 -> 第二个候选虽高分但偏置后会撞桌，必须被拦掉
+        self.assertEqual(res["graspgen"]["accepted"], 1)
+        self.assertEqual(res["graspgen"]["rejected"]["table_z"], 1)
+        g = res["grasp"]
+        self.assertAlmostEqual(g["raw_tip_mm"][2], 51.0, delta=1e-4)
+        self.assertAlmostEqual(g["tip_mm"][2], 34.0, delta=1e-4)
+        self.assertAlmostEqual(g["tip_depth_offset_mm"], 17.0, delta=1e-6)
+
+    def test_plush_local_span_rejects_shallow_crest_and_raises_pregrasp(self):
+        cfg = self._real_cell_config()
+        # 合成一只高 140 mm 的玩偶：底座躯干宽 55 mm（Z=40..100），顶上有一条 12 mm 薄边（Z=100..140）。
+        rng = np.random.default_rng(7)
+        body = np.column_stack([
+            rng.uniform(-380.0, -325.0, 800),   # X 宽 55 mm
+            rng.uniform(565.0, 625.0, 800),     # Y 宽 60 mm
+            rng.uniform(40.0, 100.0, 800),
+        ])
+        crest = np.column_stack([
+            rng.uniform(-358.0, -346.0, 120),   # 仅 12 mm 薄脊
+            rng.uniform(580.0, 610.0, 120),
+            rng.uniform(100.0, 140.0, 120),
+        ])
+        pts_w = np.vstack([body, crest])
+        data = {
+            "source": "graspgen",
+            "frame": "camera_depth_optical",
+            "unit": "m",
+            "gripper": {"name": "robotiq_2f_140", "depth_m": 0.195, "max_opening_m": 0.136},
+            "grasps": [
+                # 候选 0：高分但在顶边 Z=125（> p90），应被 shallow_tip 拦掉
+                self._make_world_grasp_in_cam(cfg, [-352.0, 595.0, 125.0], closing_yaw_deg=0.0, tilt_deg=5.0),
+                # 候选 1：躯干中段 Z=80，下压 20 mm -> Z=60，宽 55 mm 命中实心段
+                self._make_world_grasp_in_cam(cfg, [-352.0, 595.0, 80.0], closing_yaw_deg=0.0, tilt_deg=20.0),
+            ],
+            "confidences": [0.95, 0.80],
+        }
+        res = to_vertical_executable(
+            data, cfg,
+            policy={
+                "max_tilt_deg": 40.0,
+                "tip_depth_offset_mm": 20.0,
+                "min_local_span_mm": 30.0,
+                "max_local_span_mm": 85.0,
+                "max_local_half_mm": 45.0,
+                "max_tip_z_quantile": 0.90,
+                "min_pregrasp_clearance_mm": 20.0,
+            },
+            object_height_mm=128.0,
+            cloud_world_mm=pts_w,
+        )
+        self.assertEqual(res["status"], "candidate")
+        self.assertEqual(res["graspgen"]["rejected"]["shallow_tip"], 1)
+        self.assertEqual(res["grasp"]["grasp_index"], 1)
+        self.assertGreaterEqual(res["graspgen"]["candidates"][0]["local_span_mm"], 30.0)
+        # 玩偶最高 ~140 mm，抓点 Z=60 mm，预抓需 >= 140 + 20 - 60 = 100 mm（高于默认 80 mm）
+        self.assertGreaterEqual(res["plan"]["params"]["pre_grasp_mm"], 99.0)
+
 
 class TargetCloudAndBridgeTests(unittest.TestCase):
+    def test_extract_target_cloud_groups_fragmented_plush_mask(self):
+        bg, cur = pipeline_demo()
+        # 在目标中部人为挖出一条 4 px 深色毛缝空洞，将其拆成两块连通域
+        cur_split = cur.copy()
+        cur_split[30:34, :] = bg[30:34, :]
+        rej = extract_target_cloud(
+            bg, cur_split, PIPELINE_DEMO_CONFIG["intrinsics"],
+            PIPELINE_DEMO_CONFIG["thresholds"], depth_scale_mm=1.0)
+        self.assertEqual(rej["status"], "reject")
+        self.assertEqual(rej["reason"], "multiple_targets")
+
+        ok = extract_target_cloud(
+            bg, cur_split, PIPELINE_DEMO_CONFIG["intrinsics"],
+            PIPELINE_DEMO_CONFIG["thresholds"], depth_scale_mm=1.0, group_close_px=11)
+        self.assertEqual(ok["status"], "ok")
+        self.assertTrue(ok["grouped_fragments"])
+        self.assertGreater(ok["num_points"], 100)
     def test_extract_target_cloud_returns_raw_metres_without_centering(self):
         bg, cur = pipeline_demo()
         cloud = extract_target_cloud(
