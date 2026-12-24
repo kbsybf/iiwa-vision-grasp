@@ -189,6 +189,70 @@ def nearest_vertical_abc(abc_rad):
     }
 
 
+def rotate_abc_world_z(abc_rad, delta_yaw_deg):
+    """Rotate a tool orientation around World +Z by ``delta_yaw_deg`` (KUKA ZYX radians).
+
+    Pre-multiplying by ``Rz(delta)`` turns every gripper-fixed vector (including the
+    physical finger closing axis) by ``+delta_yaw_deg`` CCW viewed from above while
+    preserving vertical tilt.
+    """
+    angles = np.asarray(abc_rad, dtype=float)
+    if angles.shape != (3,) or not np.isfinite(angles).all():
+        raise ValueError("abc_rad must be three finite numbers")
+    if not math.isfinite(delta_yaw_deg):
+        raise ValueError("delta_yaw_deg must be finite")
+    r_base = pose_from_xyz_abc([0.0, 0.0, 0.0], angles)[:3, :3]
+    r_new = _rot_z(math.radians(float(delta_yaw_deg))) @ r_base
+    return euler_zyx(r_new)
+
+
+def choose_wrist_yaw_deg(desired_axis_deg, base_axis_deg, period_deg=180.0,
+                         base_a7_deg=None, max_abs_a7_deg=165.0, max_delta_deg=None):
+    """Pick the smallest equivalent yaw delta (deg) that keeps A7 within safe limits.
+
+    For a vertical iiwa top-down pose (tool +Z = World -Z), increasing World yaw by
+    ``+delta`` changes A7 by ``-delta`` (``A7_target = base_a7_deg - delta``). When
+    ``base_a7_deg`` is provided, equivalent angles ``delta + k * period_deg`` that keep
+    ``|A7_target| <= max_abs_a7_deg`` are considered and the minimum ``|delta|`` is
+    returned; returns ``None`` if no equivalent angle satisfies the constraints.
+    """
+    for value, name in ((desired_axis_deg, "desired_axis_deg"),
+                        (base_axis_deg, "base_axis_deg"),
+                        (period_deg, "period_deg"),
+                        (max_abs_a7_deg, "max_abs_a7_deg")):
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be finite")
+    if period_deg <= 0 or max_abs_a7_deg <= 0:
+        raise ValueError("period_deg and max_abs_a7_deg must be positive")
+    if base_a7_deg is not None and not math.isfinite(base_a7_deg):
+        raise ValueError("base_a7_deg must be finite")
+    if max_delta_deg is not None and (not math.isfinite(max_delta_deg) or max_delta_deg < 0):
+        raise ValueError("max_delta_deg must be non-negative")
+
+    half = float(period_deg) / 2.0
+    d0 = (float(desired_axis_deg) - float(base_axis_deg) + half) % float(period_deg) - half
+    if math.isclose(d0, -half, abs_tol=1e-9):
+        d0 = half
+
+    candidates = []
+    for k in (-2, -1, 0, 1, 2):
+        delta = d0 + k * float(period_deg)
+        if max_delta_deg is not None and abs(delta) > float(max_delta_deg) + 1e-9:
+            continue
+        if base_a7_deg is not None:
+            a7 = float(base_a7_deg) - delta
+            if abs(a7) > float(max_abs_a7_deg) + 1e-9:
+                continue
+            candidates.append((abs(delta), abs(a7), float(delta), float(a7)))
+        else:
+            candidates.append((abs(delta), 0.0, float(delta), None))
+    if not candidates:
+        return None
+    candidates.sort()
+    _, _, best_delta, best_a7 = candidates[0]
+    return {"delta_yaw_deg": best_delta, "target_a7_deg": best_a7}
+
+
 def tcp_from_tip(tip_world_mm, abc_rad, t_grasp_tcp):
     """Return T_world_tcp that puts the grasp-frame origin (tool tip) at tip_world_mm.
 

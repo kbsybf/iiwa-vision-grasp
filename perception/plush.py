@@ -59,7 +59,8 @@ def _largest_component(mask):
     return labels == best
 
 
-def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_xywh=None):
+def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_xywh=None,
+              return_surface_points=False):
     """Locate one target and return its camera-frame point in millimetres.
 
     depth_scale_mm 是相机原始码值到毫米的乘数（图漾的 DepthScaleUnit）：输出已是毫米
@@ -194,5 +195,12 @@ def candidate(background, current, intrinsics, policy, depth_scale_mm=1.0, roi_x
               "roi_xywh": roi}
     if orientation is not None:
         result.update(orientation)
+    if return_surface_points:
+        # 对支撑顶面做 3x3 开运算去掉边缘孤立 1px 噪点，若剩余点数充足则用清理后的掩膜。
+        cleaned = cv2.morphologyEx(support.astype("uint8"), cv2.MORPH_OPEN,
+                                   np.ones((3, 3), np.uint8)) > 0
+        pts_mask = cleaned if int(cleaned.sum()) >= 25 else support
+        pts_valid = pts_mask & np.isfinite(z) & (z > 0)
+        result["_surface_points_cam_mm"] = ray[pts_valid] * z[pts_valid, None]
     return result
 

@@ -147,6 +147,55 @@ def orientation_error_deg(state_abc, plan_abc):
     return float(np.degrees((plan.inv() * actual).magnitude()))
 
 
+def plan_a7_alignment(state, plan_abc, max_tilt_deg=5.0, max_tilt_diff_deg=2.0):
+    """计算竖直顶抓姿态下仅转 A7 对齐 ``plan_abc`` 所需的目标 7 轴关节角（度）。
+
+    当工具竖直朝下（+Z 沿 World -Z）时，绕 World +Z 增加 ``+delta_yaw`` 等价于
+    ``A7`` 变化 ``-delta_yaw``（其余 6 轴不动，高位原地纯转腕）。若当前或目标姿态
+    倾角超过 ``max_tilt_deg``，或二者差异不是纯绕 World Z 的偏航角，则抛出 ValueError。
+    """
+    r_now = Rotation.from_euler("ZYX", np.asarray(state["cartesian_orientation"], dtype=float))
+    r_target = Rotation.from_euler("ZYX", np.asarray(plan_abc, dtype=float))
+    world_down = np.array([0.0, 0.0, -1.0])
+    for label, rot in (("当前姿态", r_now), ("目标姿态", r_target)):
+        z_axis = rot.as_matrix()[:, 2]
+        tilt = math.degrees(math.acos(float(np.clip(z_axis @ world_down, -1.0, 1.0))))
+        if tilt > max_tilt_deg:
+            raise ValueError(
+                f"{label}相对竖直倾斜 {tilt:.1f}°（超过 {max_tilt_deg:g}° 上限），"
+                "仅竖直顶抓允许单转 A7 对齐 yaw")
+    rotvec = (r_target * r_now.inv()).as_rotvec()
+    tilt_diff_deg = math.degrees(math.hypot(float(rotvec[0]), float(rotvec[1])))
+    if tilt_diff_deg > max_tilt_diff_deg:
+        raise ValueError(
+            f"当前姿态与目标姿态存在 {tilt_diff_deg:.1f}° 倾斜差（超过 {max_tilt_diff_deg:g}°），"
+            "不能仅靠单转 A7 对齐")
+    delta_yaw_deg = math.degrees(float(rotvec[2]))
+    joints_deg = np.degrees(np.asarray(state["joint_position"], dtype=float)).copy()
+    if joints_deg.shape != (7,) or not np.all(np.isfinite(joints_deg)):
+        raise ValueError("当前关节角不可用，拒绝计算 A7 对齐")
+    joints_deg[6] -= delta_yaw_deg
+    return {
+        "delta_yaw_deg": float(delta_yaw_deg),
+        "target_joints_deg": joints_deg.tolist(),
+        "target_a7_deg": float(joints_deg[6]),
+    }
+
+
+def align_a7_to_plan(robot, plan_abc, max_tilt_deg=5.0, max_tilt_diff_deg=2.0,
+                     timeout_s=HOME_JOINT_TIMEOUT_S, max_step_deg=HOME_MAX_STEP_DEG):
+    """高位原地仅转 A7，使当前竖直姿态的 yaw 对齐 ``plan_abc``。"""
+    state = checked_state(robot)
+    plan_info = plan_a7_alignment(state, plan_abc, max_tilt_deg=max_tilt_deg,
+                                  max_tilt_diff_deg=max_tilt_diff_deg)
+    if abs(plan_info["delta_yaw_deg"]) <= HOME_JOINT_TOL_DEG:
+        return state
+    print(f"A7 对齐：yaw 变化 {plan_info['delta_yaw_deg']:+.2f}°，"
+          f"A7 → {plan_info['target_a7_deg']:.2f}°")
+    return home_to_joints(robot, plan_info["target_joints_deg"],
+                          timeout_s=timeout_s, max_step_deg=max_step_deg)
+
+
 def start_pose_problems(state, steps):
     """第一次下发运动指令之前的起点校验：返回问题列表，空列表才允许下发。
 
@@ -306,7 +355,7 @@ def failure_class(error):
 
 
 def execute_plan(robot, steps, execute, tool_index=0, readback=None, home_joints=None,
-                 abort_empty_grasp=False):
+                 abort_empty_grasp=False, align_a7=False):
     """Return (completed, note). readback is filled in place so a mid-run failure keeps
     whatever was already measured — that is what makes failure attribution possible."""
     if readback is None:
@@ -353,9 +402,11 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None, home_joints
     if not execute:
         if home_joints is not None:
             print(f"  已启用自动复位：执行时输入 RUN 后先关节 PTP 复位到 {home_joints}° 再过起点闸门")
+        if align_a7:
+            print("  已启用高位 A7 自动对齐：执行时输入 RUN 后先原地单转 A7 对齐 plan yaw 再过起点闸门")
         print("预览结束。实机执行请加 --execute 并输入 RUN。")
         return False, ""
-    if problems and home_joints is None:
+    if problems and home_joints is None and not align_a7:
         raise RuntimeError("起点校验未通过，未下发任何运动指令")
 
     if input("确认运行模式、路径与夹口净空后输入 RUN: ").strip().upper() != "RUN":
@@ -369,6 +420,17 @@ def execute_plan(robot, steps, execute, tool_index=0, readback=None, home_joints
     if home_joints is not None:
         print(f"自动复位：关节 PTP 到 {home_joints}°（现场验证的安全起点构型）")
         home_to_joints(robot, home_joints)
+
+    if align_a7:
+        pre_state = checked_state(robot)
+        descend = next((step for step in motion_steps if step["name"] == "descend"), None)
+        if descend is not None:
+            start_z_mm = 1000.0 * float(pre_state["cartesian_position"][2])
+            grasp_z_mm = float(descend["target_mm"][2])
+            if start_z_mm < grasp_z_mm + START_ABOVE_GRASP_MM:
+                raise RuntimeError(
+                    f"A7 对齐前起点 Z={start_z_mm:.1f} mm 低于抓取点 Z={grasp_z_mm:.1f} mm，拒绝转腕")
+        align_a7_to_plan(robot, abc)
 
     state = checked_state(robot)
     if state["has_active_motion"] or not state["is_ready_to_move"]:
@@ -483,6 +545,9 @@ def main():
     parser.add_argument("--abort-empty-grasp", action="store_true",
                         help="合爪开度 <= 目标开度+5%% 时判定空夹并中止后续抬升/转移，记为失败/夹持"
                              "（适合刚性木块连测，防空夹记成成功）")
+    parser.add_argument("--align-a7", action="store_true",
+                        help="RUN 确认后在高位仅转 A7 对齐竖直 plan 的 yaw（配合 pipeline auto_yaw），"
+                             "随后仍须通过原有 5° 起点闸门")
     args = parser.parse_args()
     if args.log and not args.group:
         parser.exit(2, "写试次记录必须用 --group 说明是固定点还是随机摆位\n")
@@ -544,6 +609,8 @@ def main():
             extra_kwargs["home_joints"] = home_joints
         if args.abort_empty_grasp:
             extra_kwargs["abort_empty_grasp"] = True
+        if args.align_a7:
+            extra_kwargs["align_a7"] = True
         completed, readback_note = execute_plan(robot, steps, args.execute, args.tool,
                                                 readback, **extra_kwargs)
     except Exception as error:

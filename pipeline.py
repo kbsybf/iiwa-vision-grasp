@@ -3,13 +3,44 @@ import argparse
 import json
 from pathlib import Path
 import numpy as np
-from grasp.pose import (tcp_from_surface, tcp_from_tip, tcp_target,
-                        validate_rigid, world_camera_matrix)
+from grasp.pose import (choose_wrist_yaw_deg, rotate_abc_world_z,
+                        tcp_from_surface, tcp_from_tip, tcp_target,
+                        tilt_from_vertical_deg, validate_rigid,
+                        world_camera_matrix)
 from grasp.sequence import plan
 from perception.plush import candidate
+from perception.surface import (DEFAULT_MIN_RECT_FILL, DEFAULT_SQUARE_RATIO,
+                                RELIABLE_ASPECT, world_closing_axis)
 
 
-def _grasp(result, config):
+def _parse_auto_yaw(raw):
+    if not raw:
+        return None
+    if raw is True:
+        cfg = {"enabled": True}
+    elif isinstance(raw, dict):
+        cfg = dict(raw)
+        if not cfg.get("enabled", True):
+            return None
+    else:
+        raise ValueError("auto_yaw must be a bool or object")
+    mode = cfg.get("mode", "rect")
+    if mode not in ("rect", "pca"):
+        raise ValueError("auto_yaw.mode must be 'rect' or 'pca'")
+    return {
+        "mode": mode,
+        "base_closing_axis_world_deg": float(cfg.get("base_closing_axis_world_deg", 0.0)),
+        "base_a7_deg": None if cfg.get("base_a7_deg") is None else float(cfg["base_a7_deg"]),
+        "max_abs_a7_deg": float(cfg.get("max_abs_a7_deg", 165.0)),
+        "max_delta_deg": None if cfg.get("max_delta_deg") is None else float(cfg["max_delta_deg"]),
+        "square_ratio": float(cfg.get("square_ratio", DEFAULT_SQUARE_RATIO)),
+        "min_rect_fill": float(cfg.get("min_rect_fill", DEFAULT_MIN_RECT_FILL)),
+        "reliable_aspect": float(cfg.get("reliable_aspect", RELIABLE_ASPECT)),
+        "max_tilt_deg": float(cfg.get("max_tilt_deg", 5.0)),
+    }
+
+
+def _grasp(result, config, surface_points_cam_mm=None):
     """Attach the World surface point, TCP target and step plan when the inputs allow it."""
     if result["status"] != "candidate":
         result["grasp"] = {"status": "blocked", "reason": "no_candidate",
@@ -24,6 +55,19 @@ def _grasp(result, config):
     t_world_camera = world_camera_matrix(extrinsic, config.get("T_texture_depth"))
     surface = (t_world_camera @ [*result["camera_mm"], 1])[:3]
     result["world_surface_mm"] = surface.tolist()
+    auto_yaw_cfg = _parse_auto_yaw(config.get("auto_yaw"))
+    world_orient = None
+    if auto_yaw_cfg is not None and surface_points_cam_mm is not None and len(surface_points_cam_mm):
+        pts_world = (t_world_camera[:3, :3] @ surface_points_cam_mm.T).T + t_world_camera[:3, 3]
+        world_orient = world_closing_axis(
+            pts_world,
+            mode=auto_yaw_cfg["mode"],
+            square_ratio=auto_yaw_cfg["square_ratio"],
+            min_rect_fill=auto_yaw_cfg["min_rect_fill"],
+            reliable_aspect=auto_yaw_cfg["reliable_aspect"],
+        )
+        if world_orient is not None:
+            result["world_orientation"] = world_orient
     if config.get("T_grasp_tcp") is None:
         result["grasp"] = {"status": "blocked", "reason": "tcp_uncalibrated",
                            "detail": "先按 KUKA 流程测工具 TCP，填入 T_grasp_tcp"}
@@ -32,14 +76,75 @@ def _grasp(result, config):
     depth_mode = config.get("grasp_depth_mode", "approach")
     if depth_mode not in ("approach", "vertical"):
         raise ValueError("grasp_depth_mode must be approach or vertical")
+
+    auto_yaw_info = None
+    effective_tool_abc = tool_abc
+    effective_yaw_deg = float(config.get("yaw_deg", 0.0))
+    auto_yaw_warnings = []
+    if auto_yaw_cfg is not None:
+        auto_yaw_info = {
+            "enabled": True,
+            "applied": False,
+            "mode": auto_yaw_cfg["mode"],
+            "base_closing_axis_world_deg": auto_yaw_cfg["base_closing_axis_world_deg"],
+            "delta_yaw_deg": 0.0,
+            "target_a7_deg": auto_yaw_cfg["base_a7_deg"],
+        }
+        tilt_ok = True
+        if tool_abc is not None:
+            tilt = tilt_from_vertical_deg(tool_abc)
+            if tilt > auto_yaw_cfg["max_tilt_deg"]:
+                tilt_ok = False
+                auto_yaw_info["reason"] = "tool_not_vertical"
+                auto_yaw_warnings.append(
+                    f"auto_yaw 已跳过：基础姿态相对竖直倾斜 {tilt:.1f}° > "
+                    f"{auto_yaw_cfg['max_tilt_deg']:g}°，仅竖直顶抓允许绕 World Z 自动转腕")
+        if tilt_ok:
+            if world_orient is None:
+                auto_yaw_info["reason"] = "insufficient_surface_points"
+            elif not world_orient["world_orientation_reliable"]:
+                auto_yaw_info["reason"] = "unreliable_orientation"
+            else:
+                desired_deg = world_orient["world_closing_axis_deg"]
+                period_deg = world_orient["world_closing_period_deg"]
+                base_axis = (auto_yaw_cfg["base_closing_axis_world_deg"]
+                             if tool_abc is not None
+                             else (90.0 + effective_yaw_deg))
+                picked = choose_wrist_yaw_deg(
+                    desired_deg, base_axis, period_deg=period_deg,
+                    base_a7_deg=auto_yaw_cfg["base_a7_deg"],
+                    max_abs_a7_deg=auto_yaw_cfg["max_abs_a7_deg"],
+                    max_delta_deg=auto_yaw_cfg["max_delta_deg"],
+                )
+                auto_yaw_info["desired_closing_axis_world_deg"] = round(desired_deg, 2)
+                auto_yaw_info["period_deg"] = round(period_deg, 1)
+                if picked is None:
+                    auto_yaw_info["reason"] = "a7_or_delta_limit"
+                    auto_yaw_warnings.append(
+                        "auto_yaw 已跳过：无满足 A7/转角限位的等价朝向，保持基础姿态")
+                else:
+                    delta_deg = picked["delta_yaw_deg"]
+                    auto_yaw_info["applied"] = True
+                    auto_yaw_info["delta_yaw_deg"] = round(delta_deg, 2)
+                    auto_yaw_info["target_a7_deg"] = (
+                        None if picked["target_a7_deg"] is None
+                        else round(picked["target_a7_deg"], 2))
+                    if tool_abc is not None:
+                        effective_tool_abc = rotate_abc_world_z(tool_abc, delta_deg)
+                        auto_yaw_info["base_tool_abc_rad"] = [float(v) for v in tool_abc]
+                        auto_yaw_info["effective_tool_abc_rad"] = effective_tool_abc
+                    else:
+                        effective_yaw_deg = effective_yaw_deg + delta_deg
+                        auto_yaw_info["effective_yaw_deg"] = round(effective_yaw_deg, 2)
+
     place_tcp = None
-    if tool_abc is None:
-        pose = tcp_target(surface, config.get("yaw_deg", 0.0), config["T_grasp_tcp"],
+    if effective_tool_abc is None:
+        pose = tcp_target(surface, effective_yaw_deg, config["T_grasp_tcp"],
                           config.get("grasp_depth_mm", 0.0))
     else:
-        # 实测姿态模式：现场工具是 27° 倾斜，plan 必须带真实 A/B/C 才不会被
-        # grasp_run 的起点姿态闸门拒绝，也不会把垂直姿态的路径当成已验证路径。
-        pose = tcp_from_surface(surface, tool_abc, config["T_grasp_tcp"],
+        # 实测姿态模式：现场工具是 27° 倾斜或 0° 竖直，plan 必须带真实 A/B/C 才不会被
+        # grasp_run 的起点姿态闸门拒绝，也不会把未验证姿态当成已验证路径。
+        pose = tcp_from_surface(surface, effective_tool_abc, config["T_grasp_tcp"],
                                 config.get("grasp_depth_mm", 0.0),
                                 vertical_depth=(depth_mode == "vertical"))
         pose.setdefault("warnings", [])
@@ -53,8 +158,12 @@ def _grasp(result, config):
             if height is None:
                 raise ValueError("tool_abc_rad 模式下放件需要 surface_height_mm")
             tip = np.asarray(place, dtype=float) + np.array([0.0, 0.0, float(height)])
-            place_tcp = tcp_from_tip(tip, tool_abc, config["T_grasp_tcp"])[:3, 3].tolist()
+            place_tcp = tcp_from_tip(tip, effective_tool_abc, config["T_grasp_tcp"])[:3, 3].tolist()
             pose["place_tcp_mm"] = place_tcp
+    if auto_yaw_info is not None:
+        pose["auto_yaw"] = auto_yaw_info
+    if auto_yaw_warnings:
+        pose.setdefault("warnings", []).extend(auto_yaw_warnings)
     result["grasp"] = {"status": "ok", **pose}
     result["plan"] = plan(pose["T_world_tcp"], config.get("place_mm"), config.get("plan"),
                           place_tcp_mm=place_tcp)
@@ -84,11 +193,14 @@ def replay(bg, current, config):
         return {"status": "reject", "reason": reason, "detail": detail,
                 "source": source, "frame_id": config.get("frame_id"),
                 "grasp": {"status": "blocked", "reason": reason}}
+    want_points = _parse_auto_yaw(config.get("auto_yaw")) is not None
     result = candidate(bg, current, config["intrinsics"], config["thresholds"],
-                       config["depth_scale_mm"], config.get("roi_xywh"))
+                       config["depth_scale_mm"], config.get("roi_xywh"),
+                       return_surface_points=want_points)
+    surface_points = result.pop("_surface_points_cam_mm", None)
     result["source"] = source
     result["frame_id"] = config["frame_id"]
-    return _grasp(result, config)
+    return _grasp(result, config, surface_points_cam_mm=surface_points)
 
 
 DEMO_CONFIG = {"source": "synthetic", "frame_id": "demo-01",
