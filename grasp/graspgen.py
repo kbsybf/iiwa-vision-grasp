@@ -36,7 +36,10 @@ from pathlib import Path
 
 import numpy as np
 
-from grasp.pose import euler_zyx, translate, validate_rigid, world_camera_matrix
+from grasp.pose import (choose_wrist_yaw_deg, euler_zyx, pose_from_xyz_abc,
+                        rotate_abc_world_z, tcp_from_tip,
+                        tilt_from_vertical_deg, translate, validate_rigid,
+                        world_camera_matrix)
 from grasp.sequence import plan
 
 DEFAULT_POLICY = {
@@ -45,6 +48,20 @@ DEFAULT_POLICY = {
     "max_candidates": 20,
     "yaw_offset_deg": 0.0,
     "depth_mismatch_warn_mm": 10.0,
+}
+
+DEFAULT_VERTICAL_POLICY = {
+    "max_tilt_deg": 15.0,
+    "min_confidence": 0.5,
+    "max_candidates": 20,
+    "depth_mismatch_warn_mm": 10.0,
+    "min_tip_z_mm": 5.0,
+    "max_base_tilt_deg": 5.0,
+    "base_closing_axis_world_deg": 0.0,
+    "base_a7_deg": 80.38,
+    "max_abs_a7_deg": 165.0,
+    "max_delta_deg": None,
+    "yaw_offset_deg": 0.0,
 }
 
 ALLOWED_UNITS = ("m",)
@@ -239,6 +256,247 @@ def to_targets(data, config, policy=None):
     return result
 
 
+def _vertical_policy(overrides, config):
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("policy must be an object")
+    unknown = sorted(set(overrides or {}) - set(DEFAULT_VERTICAL_POLICY))
+    if unknown:
+        raise ValueError("unknown vertical policy key(s): " + ", ".join(unknown))
+    policy = dict(DEFAULT_VERTICAL_POLICY)
+    auto_yaw_cfg = config.get("auto_yaw") if isinstance(config.get("auto_yaw"), dict) else {}
+    for key in ("base_closing_axis_world_deg", "base_a7_deg", "max_abs_a7_deg", "max_delta_deg"):
+        if key in auto_yaw_cfg:
+            policy[key] = auto_yaw_cfg[key]
+    policy.update(overrides or {})
+    for key in ("max_tilt_deg", "min_confidence", "depth_mismatch_warn_mm",
+                "min_tip_z_mm", "max_base_tilt_deg", "base_closing_axis_world_deg",
+                "max_abs_a7_deg", "yaw_offset_deg"):
+        policy[key] = _finite_number(policy[key], key)
+    if policy["base_a7_deg"] is not None:
+        policy["base_a7_deg"] = _finite_number(policy["base_a7_deg"], "base_a7_deg")
+    if policy["max_delta_deg"] is not None:
+        policy["max_delta_deg"] = _finite_number(policy["max_delta_deg"], "max_delta_deg")
+        if policy["max_delta_deg"] < 0:
+            raise ValueError("max_delta_deg must be non-negative")
+    if not 0.0 <= policy["max_tilt_deg"] <= 180.0:
+        raise ValueError("max_tilt_deg must be within 0-180")
+    if not 0.0 <= policy["min_confidence"] <= 1.0:
+        raise ValueError("min_confidence must be within 0-1")
+    if policy["depth_mismatch_warn_mm"] < 0.0:
+        raise ValueError("depth_mismatch_warn_mm must be non-negative")
+    if policy["max_abs_a7_deg"] <= 0.0:
+        raise ValueError("max_abs_a7_deg must be positive")
+    if type(policy["max_candidates"]) is not int or policy["max_candidates"] <= 0:
+        raise ValueError("max_candidates must be a positive integer")
+    return policy
+
+
+def to_vertical_executable(data, config, policy=None, frame_id=None, object_height_mm=None):
+    """第一阶段验证：把 GraspGen 候选投影到竖直顶抓，输出可直接给 grasp_run --align-a7 执行的 JSON。
+
+    做法：
+    1. 保留 GraspGen 在 World 系预测的指尖接触点 ``tip_mm``；
+    2. 过滤低置信度、大倾角（> max_tilt_deg）、低于桌面安全高度（tip_z < min_tip_z_mm）
+       及超出 A7 关节限位的候选；
+    3. 将 GraspGen 闭合轴（+X）投影到 World XY 桌面平面，按 180° 并行夹爪对称性选取离
+       竖直 SAFE 基础姿态 ``tool_abc_rad`` 最近且满足 A7 限位的 ``delta_yaw_deg``；
+    4. 用 ``rotate_abc_world_z`` + ``tcp_from_tip`` 生成精确竖直的 ``T_world_tcp`` 与六步序列，
+       并输出与 ``pipeline.py`` 一致的 ``grasp`` / ``plan`` 顶层结构。
+    """
+    policy = _vertical_policy(policy, config)
+    parsed = parse_result(data)
+    fid = frame_id or "graspgen-01"
+
+    def blocked(reason, detail):
+        return {
+            "status": "blocked",
+            "reason": reason,
+            "detail": detail,
+            "source": UPSTREAM_SOURCE,
+            "frame_id": fid,
+            "grasp": {"status": "blocked", "reason": reason, "detail": detail},
+            "graspgen": {"total": len(parsed["grasps_mm"]), "accepted": 0,
+                         "gripper": parsed["gripper"], "policy": policy, "candidates": []},
+        }
+
+    if config.get("T_world_camera") is None:
+        return blocked("no_extrinsics", "先按 D3–D5 冻结 T_world_camera；没有外参不生成目标")
+    if config.get("T_grasp_tcp") is None:
+        return blocked("tcp_uncalibrated", "先按 KUKA 流程测工具 TCP，填入 T_grasp_tcp")
+    tool_abc = config.get("tool_abc_rad")
+    if tool_abc is None:
+        return blocked("no_tool_abc", "第一阶段竖直顶抓需提供竖直 SAFE 的 tool_abc_rad")
+    base_tilt = tilt_from_vertical_deg(tool_abc)
+    if base_tilt > policy["max_base_tilt_deg"]:
+        return blocked(
+            "tool_not_vertical",
+            f"基础 tool_abc_rad 倾角 {base_tilt:.1f}° > {policy['max_base_tilt_deg']:g}°，"
+            "第一阶段竖直顶抓要求先摆正到竖直 SAFE 构型")
+
+    t_world_camera = world_camera_matrix(config["T_world_camera"], config.get("T_texture_depth"))
+    t_grasp_tcp = validate_rigid(config["T_grasp_tcp"], "T_grasp_tcp")
+    gripper = parsed["gripper"]
+    warnings = []
+
+    measured_mm = float(np.linalg.norm(t_grasp_tcp[:3, 3]))
+    if measured_mm < 1.0:
+        warnings.append("T_grasp_tcp 平移接近 0，可能仍是法兰中心，先做工具 TCP 标定")
+    elif abs(gripper["depth_mm"] - measured_mm) > policy["depth_mismatch_warn_mm"]:
+        warnings.append(
+            f"GraspGen 夹爪 depth={gripper['depth_mm']:.1f} mm 与实测接触点距离 {measured_mm:.1f} mm "
+            f"相差 {gripper['depth_mm'] - measured_mm:+.1f} mm，接触点会整体偏移")
+
+    tip_local = np.array([0.0, 0.0, gripper["depth_mm"], 1.0], dtype=float)
+    rejected = {"confidence": 0, "tilt": 0, "table_z": 0, "a7_limit": 0, "max_candidates": 0}
+    accepted = []
+    total = len(parsed["grasps_mm"])
+
+    for index in range(total):
+        confidence = float(parsed["confidences"][index])
+        if confidence < policy["min_confidence"]:
+            rejected["confidence"] += 1
+            continue
+
+        world_p = validate_rigid(t_world_camera @ parsed["grasps_mm"][index], "T_world_base")
+        raw_approach = world_p[:3, 2]
+        cos_tilt = float(np.clip(raw_approach @ np.array([0.0, 0.0, -1.0]), -1.0, 1.0))
+        raw_tilt = math.degrees(math.acos(cos_tilt))
+        if raw_tilt > policy["max_tilt_deg"] + 1e-9:
+            rejected["tilt"] += 1
+            continue
+
+        tip_world = (world_p @ tip_local)[:3]
+        if float(tip_world[2]) < policy["min_tip_z_mm"] - 1e-9:
+            rejected["table_z"] += 1
+            continue
+
+        closing_world = world_p[:3, 0]
+        if math.hypot(float(closing_world[0]), float(closing_world[1])) < 1e-6:
+            rejected["tilt"] += 1
+            continue
+        desired_deg = (math.degrees(math.atan2(float(closing_world[1]), float(closing_world[0])))
+                       + policy["yaw_offset_deg"]) % 180.0
+        picked = choose_wrist_yaw_deg(
+            desired_deg,
+            policy["base_closing_axis_world_deg"],
+            period_deg=180.0,
+            base_a7_deg=policy["base_a7_deg"],
+            max_abs_a7_deg=policy["max_abs_a7_deg"],
+            max_delta_deg=policy["max_delta_deg"],
+        )
+        if picked is None:
+            rejected["a7_limit"] += 1
+            continue
+
+        delta_deg = picked["delta_yaw_deg"]
+        effective_abc = rotate_abc_world_z(tool_abc, delta_deg)
+        t_world_tcp = tcp_from_tip(tip_world, effective_abc, t_grasp_tcp)
+        t_world_grasp = pose_from_xyz_abc(tip_world, effective_abc)
+        accepted.append({
+            "grasp_index": index,
+            "confidence": confidence,
+            "raw_tilt_deg": round(raw_tilt, 2),
+            "tilt_deg": round(tilt_from_vertical_deg(effective_abc), 2),
+            "snapped_vertical": True,
+            "tip_mm": tip_world.tolist(),
+            "desired_closing_axis_world_deg": round(desired_deg, 2),
+            "delta_yaw_deg": round(delta_deg, 2),
+            "target_a7_deg": (None if picked["target_a7_deg"] is None
+                              else round(picked["target_a7_deg"], 2)),
+            "T_world_grasp": t_world_grasp.tolist(),
+            "T_world_tcp": t_world_tcp.tolist(),
+            "xyz_mm": t_world_tcp[:3, 3].tolist(),
+            "xyz_m": (t_world_tcp[:3, 3] / 1000.0).tolist(),
+            "abc_rad": euler_zyx(t_world_tcp[:3, :3]),
+        })
+
+    accepted.sort(key=lambda item: (-item["confidence"], abs(item["delta_yaw_deg"]), item["grasp_index"]))
+    if len(accepted) > policy["max_candidates"]:
+        rejected["max_candidates"] = len(accepted) - policy["max_candidates"]
+        accepted = accepted[:policy["max_candidates"]]
+
+    graspgen_meta = {
+        "total": total,
+        "accepted": len(accepted),
+        "rejected": rejected,
+        "gripper": gripper,
+        "policy": policy,
+        "warnings": list(warnings),
+        "candidates": accepted,
+    }
+    if not accepted:
+        return {
+            "status": "reject",
+            "reason": "filtered_out",
+            "source": UPSTREAM_SOURCE,
+            "frame_id": fid,
+            "grasp": {"status": "blocked", "reason": "filtered_out"},
+            "graspgen": graspgen_meta,
+        }
+
+    top = accepted[0]
+    grasp_warnings = list(warnings)
+    if top["raw_tilt_deg"] > 5.0:
+        grasp_warnings.append(
+            f"最高分候选原始倾角 {top['raw_tilt_deg']:.1f}° 已投影至竖直顶抓（第一阶段验证）")
+
+    place_tcp = None
+    place = config.get("place_mm")
+    if place is not None:
+        if object_height_mm is not None:
+            height = float(object_height_mm)
+        else:
+            height = max(float(top["tip_mm"][2]), 20.0)
+            grasp_warnings.append(
+                f"未提供 object_height_mm，放件高度按抓点 Z 估算为 {height:.1f} mm；"
+                "建议传入 --meta 或 --object-height-mm")
+        place_tip = np.asarray(place, dtype=float) + np.array([0.0, 0.0, height])
+        place_tcp = tcp_from_tip(place_tip, top["abc_rad"], t_grasp_tcp)[:3, 3].tolist()
+
+    grasp_payload = {
+        "status": "ok",
+        "T_world_tcp": top["T_world_tcp"],
+        "T_world_grasp": top["T_world_grasp"],
+        "xyz_mm": top["xyz_mm"],
+        "xyz_m": top["xyz_m"],
+        "abc_rad": top["abc_rad"],
+        "tool_abc_rad": list(top["abc_rad"]),
+        "tip_mm": top["tip_mm"],
+        "tilt_deg": top["tilt_deg"],
+        "raw_tilt_deg": top["raw_tilt_deg"],
+        "confidence": top["confidence"],
+        "grasp_index": top["grasp_index"],
+        "snapped_vertical": True,
+        "auto_yaw": {
+            "enabled": True,
+            "applied": True,
+            "mode": "graspgen",
+            "base_closing_axis_world_deg": policy["base_closing_axis_world_deg"],
+            "desired_closing_axis_world_deg": top["desired_closing_axis_world_deg"],
+            "period_deg": 180.0,
+            "delta_yaw_deg": top["delta_yaw_deg"],
+            "target_a7_deg": top["target_a7_deg"],
+            "base_tool_abc_rad": [float(v) for v in tool_abc],
+            "effective_tool_abc_rad": list(top["abc_rad"]),
+        },
+        "warnings": grasp_warnings,
+    }
+    if place_tcp is not None:
+        grasp_payload["place_tcp_mm"] = place_tcp
+
+    step_plan = plan(top["T_world_tcp"], place, config.get("plan"), place_tcp_mm=place_tcp)
+    return {
+        "status": "candidate",
+        "source": UPSTREAM_SOURCE,
+        "frame_id": fid,
+        "world_surface_mm": top["tip_mm"],
+        "surface_height_mm": None if object_height_mm is None else float(object_height_mm),
+        "grasp": grasp_payload,
+        "plan": step_plan,
+        "graspgen": graspgen_meta,
+    }
+
+
 def demo_data():
     """Synthetic GraspGen export for --demo and tests; not real model output."""
     def pose(rotation, t_m):
@@ -284,6 +542,20 @@ def main(argv=None):
                         help="工具安装绕 Z 的固定偏角（与 yaw_deg 同义，默认 0）")
     parser.add_argument("--with-plan", action="store_true",
                         help="用最高分候选接 grasp.sequence.plan，输出六步序列")
+    parser.add_argument("--executable", action="store_true",
+                        help="第一阶段竖直顶抓可执行模式：投影至竖直 SAFE + A7 对齐，输出可直接喂 grasp_run --align-a7")
+    parser.add_argument("--meta", type=Path,
+                        help="可选：点云导出元数据 JSON（自动读取 frame_id 与 surface_height_mm）")
+    parser.add_argument("--object-height-mm", type=float, default=None,
+                        help="可选：目标高度 mm（用于 --executable 模式下 place_mm 反算）")
+    parser.add_argument("--min-tip-z-mm", type=float, default=DEFAULT_VERTICAL_POLICY["min_tip_z_mm"],
+                        help="--executable 模式下允许的最低抓点 Z（mm，防撞桌，默认 5）")
+    parser.add_argument("--base-closing-axis-deg", type=float, default=None,
+                        help="--executable 模式下 SAFE 基础闭合轴在 World XY 的角度（度，默认 0）")
+    parser.add_argument("--base-a7-deg", type=float, default=None,
+                        help="--executable 模式下 SAFE 起点 A7 角度（度，默认 80.38）")
+    parser.add_argument("--max-abs-a7-deg", type=float, default=None,
+                        help="--executable 模式下 A7 绝对值上限（度，默认 165）")
     args = parser.parse_args(argv)
 
     try:
@@ -297,16 +569,42 @@ def main(argv=None):
                 raise ValueError("--input 必须显式给 --config（外参与 TCP 不能从别处猜）")
             data = json.loads(args.input.read_text("utf-8-sig"))
             config = json.loads(args.config.read_text("utf-8-sig"))
-        policy = {
-            "max_tilt_deg": args.max_tilt_deg,
-            "min_confidence": args.min_confidence,
-            "max_candidates": args.max_candidates,
-            "yaw_offset_deg": args.yaw_offset_deg,
-        }
-        result = to_targets(data, config, policy)
-        if args.with_plan and result.get("status") == "ok":
-            top = result["candidates"][0]
-            result["plan"] = plan(top["T_world_tcp"], config.get("place_mm"), config.get("plan"))
+
+        if args.executable:
+            meta = {}
+            if args.meta is not None:
+                meta = json.loads(args.meta.read_text("utf-8-sig"))
+            obj_h = (args.object_height_mm if args.object_height_mm is not None
+                     else meta.get("surface_height_mm"))
+            vpolicy = {
+                "max_tilt_deg": args.max_tilt_deg,
+                "min_confidence": args.min_confidence,
+                "max_candidates": args.max_candidates,
+                "yaw_offset_deg": args.yaw_offset_deg,
+                "min_tip_z_mm": args.min_tip_z_mm,
+            }
+            if args.base_closing_axis_deg is not None:
+                vpolicy["base_closing_axis_world_deg"] = args.base_closing_axis_deg
+            if args.base_a7_deg is not None:
+                vpolicy["base_a7_deg"] = args.base_a7_deg
+            if args.max_abs_a7_deg is not None:
+                vpolicy["max_abs_a7_deg"] = args.max_abs_a7_deg
+            result = to_vertical_executable(
+                data, config, vpolicy,
+                frame_id=meta.get("frame_id"),
+                object_height_mm=obj_h,
+            )
+        else:
+            policy = {
+                "max_tilt_deg": args.max_tilt_deg,
+                "min_confidence": args.min_confidence,
+                "max_candidates": args.max_candidates,
+                "yaw_offset_deg": args.yaw_offset_deg,
+            }
+            result = to_targets(data, config, policy)
+            if args.with_plan and result.get("status") == "ok":
+                top = result["candidates"][0]
+                result["plan"] = plan(top["T_world_tcp"], config.get("place_mm"), config.get("plan"))
     except (ValueError, KeyError, TypeError, OSError) as error:
         parser.exit(2, f"Input error: {error}\n")
 
