@@ -36,7 +36,7 @@ from grasp.pose import world_camera_matrix  # noqa: E402
 from perception.plush import extract_target_cloud  # noqa: E402
 
 
-def load_cloud_from_record(record_path, max_points=4096):
+def load_cloud_from_record(record_path, max_points=4096, group_close_px=0):
     config = json.loads(Path(record_path).read_text(encoding="utf-8-sig"))
     if config.get("depth_scale_mm") is None:
         raise ValueError("record JSON 缺少 depth_scale_mm，拒绝提取点云")
@@ -48,31 +48,76 @@ def load_cloud_from_record(record_path, max_points=4096):
             depth_scale_mm=config["depth_scale_mm"],
             roi_xywh=config.get("roi_xywh"),
             max_points=max_points,
+            group_close_px=group_close_px,
         )
     return config, cloud
 
 
-def query_http(url, points_m, num_grasps=200, topk=50, timeout_s=30.0):
+def query_http(url, points_m, world_from_depth_mm=None, frame_id="external",
+               num_grasps=200, topk=50, seed=42, timeout_s=60.0):
     endpoint = url.rstrip("/") + "/infer"
-    body = json.dumps({
+    payload = {
+        "frame_id": str(frame_id),
         "points_m": np.asarray(points_m, dtype=np.float32).tolist(),
         "num_grasps": int(num_grasps),
+        "topk": int(topk),
         "topk_num_grasps": int(topk),
-    }).encode("utf-8")
+        "seed": int(seed),
+    }
+    if world_from_depth_mm is not None:
+        payload["world_from_depth_mm"] = np.asarray(world_from_depth_mm, dtype=float).tolist()
+    body = json.dumps(payload, allow_nan=False).encode("utf-8")
     req = urllib.request.Request(
         endpoint, data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "Accept": "application/json"},
         method="POST",
     )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        with opener.open(req, timeout=timeout_s) as resp:
+            resp_json = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"云端 GraspGen 返回 HTTP {err.code} ({endpoint}): {detail}") from err
     except urllib.error.URLError as err:
         raise RuntimeError(
             f"连接云端 GraspGen ({endpoint}) 失败：{err}。\n"
-            "请确认：① 云端已启动 graspgen_server.py + tools/graspgen_cloud_proxy.py；"
-            "② 本机已建 SSH 隧道（如 ssh -N -L 5557:127.0.0.1:5557 <云端>）。"
+            "请确认：① 云端 graspgen_service.sh start 0 18400 已启动；"
+            "② 本机已建 SSH 隧道（ssh -L 18400:127.0.0.1:18400 yhwang@10.20.246.53）。"
         ) from err
+
+    # 兼容两种云端 HTTP 服务格式：
+    # 1) 直接返回标准 graspgen_result（含 grasps / confidences）；
+    # 2) Fast_RUA scripts/graspgen/server.py 返回 candidates[].base_world_mm + score。
+    if "grasps" in resp_json and "confidences" in resp_json:
+        return resp_json
+    if "candidates" in resp_json:
+        if world_from_depth_mm is None:
+            raise ValueError("服务端返回 base_world_mm，需要 world_from_depth_mm 还原到相机 Depth 系")
+        dw_inv = np.linalg.inv(np.asarray(world_from_depth_mm, dtype=float))
+        grasps, confidences = [], []
+        for row in resp_json["candidates"]:
+            base_w = np.asarray(row["base_world_mm"], dtype=float)
+            base_d = dw_inv @ base_w
+            base_d[:3, 3] *= 0.001  # mm → m
+            grasps.append(base_d.tolist())
+            confidences.append(float(row["score"]))
+        info = resp_json.get("info") or {}
+        return {
+            "source": "graspgen",
+            "frame": "camera_depth_optical",
+            "unit": "m",
+            "gripper": resp_json.get("gripper") or {
+                "name": "robotiq_2f_140", "depth_m": 0.195, "max_opening_m": 0.136,
+            },
+            "grasps": grasps,
+            "confidences": confidences,
+            "inference_s": info.get("inference_s"),
+            "num_input_points": info.get("num_input_points", int(len(points_m))),
+            "server_info": info,
+            "server_passed_three_filters": resp_json.get("passed_three_filters"),
+        }
+    raise ValueError(f"无法识别云端 GraspGen 响应格式，keys={sorted(resp_json.keys())}")
 
 
 def query_zmq(host, port, points_m, num_grasps=200, topk=50,
@@ -160,7 +205,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--record", type=Path, required=True, help="录制帧配置 JSON（含 frames_npz 与外参/TCP）")
     ap.add_argument("--mode", choices=("http", "zmq", "file", "mock"), default="http")
-    ap.add_argument("--url", default="http://127.0.0.1:5557", help="--mode http 的代理地址")
+    ap.add_argument("--url", default="http://127.0.0.1:18400", help="--mode http 的服务地址（默认 18400）")
     ap.add_argument("--host", default="127.0.0.1", help="--mode zmq 的服务端地址")
     ap.add_argument("--port", type=int, default=5556, help="--mode zmq 的端口")
     ap.add_argument("--input", type=Path, default=None, help="--mode file 的 graspgen_result.json")
@@ -168,20 +213,41 @@ def main(argv=None):
     ap.add_argument("--save-cloud", type=Path, default=None, help="可选：保存导出的 points_m.npy")
     ap.add_argument("--save-raw", type=Path, default=None, help="可选：保存原始 graspgen_result.json")
     ap.add_argument("--max-points", type=int, default=4096)
-    ap.add_argument("--num-grasps", type=int, default=200)
-    ap.add_argument("--topk", type=int, default=50)
-    ap.add_argument("--timeout-s", type=float, default=30.0)
+    ap.add_argument("--num-grasps", type=int, default=800)
+    ap.add_argument("--topk", type=int, default=200)
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--timeout-s", type=float, default=60.0)
     ap.add_argument("--max-tilt-deg", type=float, default=DEFAULT_VERTICAL_POLICY["max_tilt_deg"])
     ap.add_argument("--min-confidence", type=float, default=DEFAULT_VERTICAL_POLICY["min_confidence"])
     ap.add_argument("--min-tip-z-mm", type=float, default=DEFAULT_VERTICAL_POLICY["min_tip_z_mm"])
+    ap.add_argument("--tip-depth-offset-mm", type=float,
+                    default=DEFAULT_VERTICAL_POLICY["tip_depth_offset_mm"],
+                    help="沿 World -Z 的指垫深度偏置 mm（AG-95 指垫中点建议 17.0，玩偶建议 20.0）")
+    ap.add_argument("--group-close-px", type=int, default=0,
+                    help="前景碎片聚类核直径 px（>0 时合并深色毛缝拆开的玩偶碎片，如 21）")
+    ap.add_argument("--plush", action="store_true",
+                    help="一键毛绒玩偶预设：21 px 碎片聚类、70° 倾角投影、20 mm 深抓、"
+                         "30–85 mm 局部宽度 + 45 mm 单侧净空 + 防顶边浅抓 + 20 mm 预抓净空")
     ap.add_argument("--yaw-offset-deg", type=float, default=0.0)
     ap.add_argument("--base-closing-axis-deg", type=float, default=None)
     ap.add_argument("--base-a7-deg", type=float, default=None)
     ap.add_argument("--mock-yaw-deg", type=float, default=30.0)
     args = ap.parse_args(argv)
 
+    group_close_px = args.group_close_px
+    max_tilt_deg = args.max_tilt_deg
+    tip_depth_offset_mm = args.tip_depth_offset_mm
+    if args.plush:
+        if group_close_px == 0:
+            group_close_px = 21
+        if max_tilt_deg == DEFAULT_VERTICAL_POLICY["max_tilt_deg"]:
+            max_tilt_deg = 70.0
+        if tip_depth_offset_mm == DEFAULT_VERTICAL_POLICY["tip_depth_offset_mm"]:
+            tip_depth_offset_mm = 20.0
+
     t_start = time.monotonic()
-    config, cloud = load_cloud_from_record(args.record, max_points=args.max_points)
+    config, cloud = load_cloud_from_record(
+        args.record, max_points=args.max_points, group_close_px=group_close_px)
     if cloud["status"] != "ok":
         print(json.dumps(cloud, ensure_ascii=False, indent=2))
         return 2
@@ -203,7 +269,14 @@ def main(argv=None):
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if args.mode == "http":
-        raw = query_http(args.url, points_m, args.num_grasps, args.topk, args.timeout_s)
+        dw = (world_camera_matrix(config["T_world_camera"], config.get("T_texture_depth"))
+              if config.get("T_world_camera") is not None else None)
+        raw = query_http(
+            args.url, points_m, world_from_depth_mm=dw,
+            frame_id=config.get("frame_id", "graspgen-01"),
+            num_grasps=args.num_grasps, topk=args.topk,
+            seed=args.seed, timeout_s=args.timeout_s,
+        )
     elif args.mode == "zmq":
         raw = query_zmq(args.host, args.port, points_m, args.num_grasps, args.topk)
     elif args.mode == "file":
@@ -218,20 +291,35 @@ def main(argv=None):
         args.save_raw.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
 
     vpolicy = {
-        "max_tilt_deg": args.max_tilt_deg,
+        "max_tilt_deg": max_tilt_deg,
         "min_confidence": args.min_confidence,
         "min_tip_z_mm": args.min_tip_z_mm,
+        "tip_depth_offset_mm": tip_depth_offset_mm,
         "yaw_offset_deg": args.yaw_offset_deg,
     }
+    if args.plush:
+        vpolicy.update({
+            "min_local_span_mm": 30.0,
+            "max_local_span_mm": 85.0,
+            "max_local_half_mm": 45.0,
+            "max_tip_z_quantile": 0.90,
+            "min_pregrasp_clearance_mm": 20.0,
+        })
     if args.base_closing_axis_deg is not None:
         vpolicy["base_closing_axis_world_deg"] = args.base_closing_axis_deg
     if args.base_a7_deg is not None:
         vpolicy["base_a7_deg"] = args.base_a7_deg
 
+    cloud_world_mm = None
+    if config.get("T_world_camera") is not None:
+        dw = world_camera_matrix(config["T_world_camera"], config.get("T_texture_depth"))
+        cloud_world_mm = (dw[:3, :3] @ (points_m.astype(float) * 1000.0).T).T + dw[:3, 3]
+
     result = to_vertical_executable(
         raw, config, vpolicy,
         frame_id=config.get("frame_id", "graspgen-01"),
         object_height_mm=cloud["surface_height_mm"],
+        cloud_world_mm=cloud_world_mm,
     )
     result["timing_s"] = {
         "cloud_extract_s": round(t_cloud, 3),
@@ -254,7 +342,7 @@ def main(argv=None):
         ay = grasp.get("auto_yaw") or {}
         print(f"  top#{grasp['grasp_index']} conf={grasp['confidence']:.3f} "
               f"raw_tilt={grasp['raw_tilt_deg']}° -> snapped={grasp['tilt_deg']}° "
-              f"tip={np.round(grasp['tip_mm'], 1).tolist()} mm "
+              f"raw_tip={np.round(grasp['raw_tip_mm'], 1).tolist()} -> tip={np.round(grasp['tip_mm'], 1).tolist()} mm "
               f"tcp={np.round(grasp['xyz_mm'], 1).tolist()} mm "
               f"delta_yaw={ay.get('delta_yaw_deg')}° A7={ay.get('target_a7_deg')}°")
         for w in grasp.get("warnings", []):

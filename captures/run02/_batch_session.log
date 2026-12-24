@@ -1,12 +1,24 @@
-=== 长连接保活批量会话启动 (随机 -> D:\iiwa-vision-grasp\logs\random_30_20261224.csv) ===
-回连耗时 36.6 s，确认 SAFE 起点
-当前夹爪开度 0%，先张开到 100%
-已从低位 Z=229.7 mm 竖直抬离 80 mm
-已 6 步回高位 SAFE
+=== 长连接保活批量会话启动 (随机 -> D:\iiwa-vision-grasp\logs\graspgen_20261224.csv) ===
+回连耗时 20.7 s，确认 SAFE 起点
 CONNECTED_READY: 已就绪在 SAFE，保持 0.5 s 心跳等待逐轮请求
-[随机2/30;auto_yaw_rect;12-24] A7 对齐: delta_yaw=-43.78° -> target_a7=124.16°
-[随机2/30;auto_yaw_rect;12-24] 起点偏差 0.01°，执行 6 步抓放
+[graspgen1;PRO6000;idx150;offset17;12-24] A7 对齐: delta_yaw=88.59° -> target_a7=-8.21°
+[graspgen1;PRO6000;idx150;offset17;12-24] 起点偏差 0.02°，执行 6 步抓放
 已 6 步回高位 SAFE
-[随机2/30;auto_yaw_rect;12-24] 已写台账 result=成功 failure=无 t=34.0s open=47%->47%
+[graspgen1;PRO6000;idx150;offset17;12-24] 已写台账 result=成功 failure=无 t=43.0s open=47%->47%
+[graspgen2;plush;PRO6000;idx123;offset20;12-24] A7 对齐: delta_yaw=-66.43° -> target_a7=146.81°
+[graspgen2;plush;PRO6000;idx123;offset20;12-24] 起点偏差 0.01°，执行 6 步抓放
+已 6 步回高位 SAFE
+[graspgen2;plush;PRO6000;idx123;offset20;12-24] 已写台账 result=成功 failure=无 t=38.5s open=21%->21%
+[graspgen3;plush2;PRO6000;idx20;offset20;12-24] A7 对齐: delta_yaw=93.45° -> target_a7=-13.07°
+[graspgen3;plush2;PRO6000;idx20;offset20;12-24] 起点偏差 0.02°，执行 6 步抓放
+[graspgen3;plush2;PRO6000;idx20;offset20;12-24] 中止: 合爪回读 0% <= 目标 0% + 5%，判定疑似空夹，记夹持（失败类别 夹持）
+当前夹爪开度 0%，先张开到 100%
+已从低位 Z=295.9 mm 竖直抬离 80 mm
+已 6 步回高位 SAFE
+[graspgen3;plush2;PRO6000;idx20;offset20;12-24] 已写台账 result=失败 failure=夹持 t=52.6s open=0%->None%
+[graspgen4;plush2_deep;PRO6000;idx26;offset20;12-24] A7 对齐: delta_yaw=11.29° -> target_a7=69.09°
+[graspgen4;plush2_deep;PRO6000;idx26;offset20;12-24] 起点偏差 0.00°，执行 6 步抓放
+已 6 步回高位 SAFE
+[graspgen4;plush2_deep;PRO6000;idx26;offset20;12-24] 已写台账 result=成功 failure=无 t=41.8s open=19%->19%
 收到停止标志，会话正常结束
 会话已结束，连接已释放

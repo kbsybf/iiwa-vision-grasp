@@ -80,48 +80,41 @@ cd D:/iiwa-vision-grasp
 
 ## 4. 云端 GPU 部署与第一阶段竖直验证（端到端）
 
-为避免在本地 Windows `.venv` 混装 `pyzmq`/`msgpack`/`torch`，仓库提供了两段式桥接：
-- **云端机器**跑 `tools/graspgen_cloud_proxy.py`（把同机 `graspgen_server.py` 的 ZMQ 服务包成仅监听 `127.0.0.1:5557` 的 JSON HTTP 接口）；
-- **本地上位机**通过 SSH 隧道转发 `5557`，直接用现有 `.venv` 跑 `tools/graspgen_bridge.py`（零新增依赖），自动完成「目标前景点云提取（米、无质心平移）→ 云端推理 → 竖直顶抓投影 + A7 对齐 → 输出可直接喂 `grasp_run.py --align-a7` 的 JSON」。
+本机上位机通过 SSH 隧道连云端 GPU 服务（当前联调环境为 `PRO6000` `yhwang@10.20.246.53`，`NVIDIA RTX PRO 6000 Blackwell`，服务端脚本 `/disk/yhwang/projects/Fast_RUA/scripts/graspgen/graspgen_service.sh`，默认端口 `18400`），本地 `.venv` **零新增依赖**，用 `tools/graspgen_bridge.py` 走纯标准库 HTTP+JSON（自动绕过系统代理）完成「前景点云提取 → 云端推理 → 竖直顶抓投影 + A7 对齐 → 输出可直接喂 `grasp_run.py --align-a7` 的 JSON」。
 
-1. **云端 GPU 机器**：clone GraspGen 并安装（PyTorch + `pointnet2_ops`），下载 Hugging Face `GraspGenModels` 权重；将本仓库 `tools/graspgen_cloud_proxy.py` 拷到云端，在两个终端启动：
+1. **云端启动推理服务**（或用本仓库通用 `tools/graspgen_cloud_proxy.py` 包装上游 ZMQ）：
 
    ```bash
-   # 终端 1：上游 ZMQ 服务
-   python client-server/graspgen_server.py \
-       --gripper_config /path/to/GraspGenModels/checkpoints/graspgen_robotiq_2f_140.yml --port 5556
-
-   # 终端 2：轻量 HTTP 代理（仅绑定本机回环）
-   python graspgen_cloud_proxy.py --zmq-port 5556 --http-port 5557
+   # PRO6000 机器：在 /disk/yhwang/projects/Fast_RUA 启动 GPU 0、端口 18400
+   bash scripts/graspgen/graspgen_service.sh start 0 18400
    ```
 
-2. **本地 Windows 上位机建 SSH 隧道**（并可用 `/health` 自检）：
+2. **本地 Windows 上位机建 SSH 隧道**：
 
    ```powershell
-   ssh -N -L 5557:127.0.0.1:5557 <user>@<cloud-host>
+   ssh -N -L 18400:127.0.0.1:18400 yhwang@10.20.246.53
    ```
 
 3. **本地一键端到端推理与规划（第一阶段竖直顶抓）**：
 
    ```powershell
-   # 先用真实帧做离线 --mode mock 链路自检（无需云端）
+   # 刚性木块（默认采样 num_grasps=800, topk=200；AG-95 指垫中点偏置 17 mm）
    .venv\Scripts\python.exe tools\graspgen_bridge.py `
-       --record captures\run02\record.json --mode mock `
-       --out captures\run02\target_graspgen_mock.json
+       --record captures\run02\record.json --mode http --url http://127.0.0.1:18400 `
+       --max-tilt-deg 30 --tip-depth-offset-mm 17.0 `
+       --out captures\run02\target.json
 
-   # 接云端 GPU 实跑（先采好最新帧 record.json）
+   # 毛绒玩偶一键预设（21 px 深色毛缝碎片聚类 + 20 mm 深抓 + 30-85 mm 实心宽度过滤 + 防顶边浅抓 + 自动抬高预抓净空）
    .venv\Scripts\python.exe tools\graspgen_bridge.py `
-       --record captures\run02\record.json --mode http --url http://127.0.0.1:5557 `
-       --save-raw captures\run02\graspgen_raw.json `
-       --out captures\run02\target_graspgen.json
+       --record captures\run02\record.json --mode http --url http://127.0.0.1:18400 `
+       --plush --out captures\run02\target.json
 
-   # 离线或真机预览（不加 --execute 绝不动臂）
+   # 离线自检（无需云端，--mode mock）或真机预览（不加 --execute 绝不动臂）
    .venv\Scripts\python.exe Code\robot\libiiwa\grasp_run.py `
-       --target captures\run02\target_graspgen.json --align-a7
+       --target captures\run02\target.json --align-a7
    ```
 
-- 第一阶段 `to_vertical_executable`（对应 `python -m grasp.graspgen --executable`）会保留 GraspGen 在 World 系预测的指尖接触点 `tip_mm`，过滤低置信度、`raw_tilt_deg > 15°`、`tip_z < 5 mm`（防撞桌）和超出 A7 限位的候选，把闭合轴投影到 World XY 并按 180° 并行夹爪对称性复用实机已验证的 `tool_abc_rad` + `--align-a7` 链路。
-- 若实测发现 GraspGen 闭合轴与实机夹爪存在固定安装偏角，可通过 `--yaw-offset-deg` 显式标定补偿。
+- 2026-12-24 实机联调结论（`logs/graspgen_20261224.csv`）：侧视 42.6° 相机下，采样数需提高到 `800/200`（RTX PRO 6000 热机推理 `0.12–0.53 s`）；`robotiq_2f_140` 代理预测的 `tip_center` 位于物体顶缘，对接末端标定的 AG-95 需加 `17–20 mm` 向下偏置；毛绒玩偶需合并深色缝隙碎片并按指垫区局部宽度 `[30, 85] mm` + 防顶边浅抓筛选。木块 + 2 只不同毛绒玩偶均已完成真机抓放闭环（3/4 成功，唯一失败为顶边 17.6 mm 浅抓空夹，改用深抓规则后立即复现修复）。
 
 ## 5. 没做 / 仍需真机与实测
 
