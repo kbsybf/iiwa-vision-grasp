@@ -128,7 +128,7 @@
     "transfer_motion": "lin"
   },
   "source": "recorded",
-  "frame_id": "run02-20261223_165426",
+  "frame_id": "run02-20261224_161026",
   "frames_npz": "frames.npz",
   "thresholds": {
     "plane_tol_mm": 3,
@@ -144,5 +144,12 @@
     320,
     660,
     420
-  ]
+  ],
+  "auto_yaw": {
+    "enabled": true,
+    "mode": "rect",
+    "base_closing_axis_world_deg": 0.0,
+    "base_a7_deg": 80.38,
+    "max_abs_a7_deg": 165.0
+  }
 }

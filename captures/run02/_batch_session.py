@@ -96,6 +96,37 @@ def home_stepped(robot):
     say("已 6 步回高位 SAFE")
 
 
+def ensure_gripper_open():
+    try:
+        opening = grasp_run.opening_percent()
+        if opening < 95:
+            say(f"当前夹爪开度 {opening}%，先张开到 100%")
+            grasp_run.move_gripper(100)
+    except Exception as err:
+        say(f"检查/张开夹爪失败: {err}")
+        raise
+
+
+def lift_and_home_safe(robot):
+    """低位先张爪并竖直抬高 80 mm 避开物块，再 6 步回高位 SAFE。"""
+    st = mz.checked_state(robot)
+    z_m = float(st["cartesian_position"][2])
+    if z_m < 0.40:
+        ensure_gripper_open()
+        clear_xyz = np.asarray(st["cartesian_position"], dtype=float) + np.array([0.0, 0.0, 0.080])
+        clear_abc = list(st["cartesian_orientation"])
+        mz.require_accepted(robot.set_tool(0), "选择 Gripper")
+        mz.require_accepted(robot.set_control_interface(ControlInterface.CONTROL_INTERFACE_STANDARD), "标准接口")
+        mz.require_accepted(robot.set_control_mode(ControlMode.CONTROL_MODE_POSITION), "位置控制")
+        mz.require_accepted(robot.set_execution_type(ExecutionType.EXECUTION_TYPE_ASYNCHRONOUS), "异步执行")
+        mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_LIN), "抬离 LIN")
+        mz.require_accepted(robot.set_desired_cartesian_velocity(0.060), "抬离 60 mm/s")
+        mz.require_accepted(robot.command_cartesian_pose(clear_xyz, clear_abc), "低位先竖直抬离 80 mm")
+        grasp_run.wait_until(robot, clear_xyz, clear_abc, 30.0)
+        say(f"已从低位 Z={z_m*1000:.1f} mm 竖直抬离 80 mm")
+    home_stepped(robot)
+
+
 def run_trial(robot, req, log_path, default_group, default_note):
     payload = json.loads(TARGET.read_text(encoding="utf-8-sig"))
     grasp = payload.get("grasp") or {}
@@ -112,6 +143,15 @@ def run_trial(robot, req, log_path, default_group, default_note):
     err_msg = ""
     try:
         home_stepped(robot)
+        ensure_gripper_open()
+        auto_yaw = grasp.get("auto_yaw") or {}
+        if req.get("align_a7") or auto_yaw.get("applied"):
+            mz.require_accepted(robot.set_tool(0), "选择 Gripper")
+            mz.require_accepted(robot.set_control_interface(ControlInterface.CONTROL_INTERFACE_STANDARD), "标准接口")
+            mz.require_accepted(robot.set_control_mode(ControlMode.CONTROL_MODE_POSITION), "位置控制")
+            mz.require_accepted(robot.set_execution_type(ExecutionType.EXECUTION_TYPE_ASYNCHRONOUS), "异步执行")
+            say(f"[{note_tag}] A7 对齐: delta_yaw={auto_yaw.get('delta_yaw_deg')}° -> target_a7={auto_yaw.get('target_a7_deg')}°")
+            grasp_run.align_a7_to_plan(robot, steps[0]["abc_rad"])
         settled = 0
         for _ in range(20):
             state = mz.checked_state(robot)
@@ -153,6 +193,11 @@ def run_trial(robot, req, log_path, default_group, default_note):
             robot.command_stop()
         except Exception:
             pass
+        try:
+            sleep(0.3)
+            lift_and_home_safe(robot)
+        except Exception as rec_err:
+            say(f"[{note_tag}] 失败后自动抬离回 SAFE 失败: {rec_err}")
     finally:
         elapsed = trial_duration_s if trial_duration_s is not None else (monotonic() - started)
         grasp_run.log_attempt(
@@ -194,7 +239,7 @@ def main():
         robot._communication.set_timeout(10.0)
         comm_guard.install_exact_framing(robot)
         say(f"回连耗时 {waited:.1f} s，确认 SAFE 起点")
-        home_stepped(robot)
+        lift_and_home_safe(robot)
         say("CONNECTED_READY: 已就绪在 SAFE，保持 0.5 s 心跳等待逐轮请求")
         last_activity = monotonic()
         last_hb = monotonic()
@@ -210,7 +255,11 @@ def main():
                 REQUEST.unlink(missing_ok=True)
                 DONE.unlink(missing_ok=True)
                 last_activity = monotonic()
-                run_trial(robot, req, args.log, args.group, args.note)
+                if req.get("action") == "home":
+                    lift_and_home_safe(robot)
+                    DONE.write_text(json.dumps({"action": "home", "ok": True}, ensure_ascii=False), encoding="utf-8")
+                else:
+                    run_trial(robot, req, args.log, args.group, args.note)
                 last_hb = monotonic()
                 continue
             if monotonic() - last_activity > IDLE_TIMEOUT_S:

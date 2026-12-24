@@ -18,6 +18,10 @@ HERE = Path(__file__).resolve().parent
 
 ap = argparse.ArgumentParser()
 ap.add_argument("mode", choices=["bg", "cur"])
+ap.add_argument("--auto-yaw", action="store_true",
+                help="启用路线 A：按 World 桌面顶面点云自动估计朝向并生成旋转后的 tool_abc_rad")
+ap.add_argument("--yaw-mode", choices=["rect", "pca"], default="rect",
+                help="朝向估计模式：rect 适合木块/方块，pca 适合玩偶/长条软体（默认 rect）")
 args = ap.parse_args()
 
 _, cam, _ = connect(cf.SERIAL)
@@ -63,6 +67,14 @@ else:
         },
         "roi_xywh": [300, 320, 660, 420],
     })
+    if args.auto_yaw:
+        config["auto_yaw"] = {
+            "enabled": True,
+            "mode": args.yaw_mode,
+            "base_closing_axis_world_deg": 0.0,
+            "base_a7_deg": 80.38,
+            "max_abs_a7_deg": 165.0,
+        }
     (HERE / "record.json").write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
     valid = cur[cur > 0]
     print("已采当前帧并生成 record.json，有效像素", valid.size, "中位裸值", np.median(valid))
