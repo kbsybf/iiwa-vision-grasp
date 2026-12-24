@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import struct
 import sys
 from datetime import datetime
@@ -231,22 +232,49 @@ def motion_constant(motion):
     return MotionType.MOTION_TYPE_LIN if motion == "lin" else MotionType.MOTION_TYPE_PTP
 
 
+def _state_brief(state):
+    """把一帧状态压成单行现场读数，随运动中止信息一起打印。
+
+    12-23 随机试抓的运动失败只留下「移动期间机械臂退出就绪状态」，没有当时的
+    last_error/关节/末端位置/active_motion，无法区分安全、使能、通信抖动还是
+    控制柜状态；这里只增加异常信息，不改变等待与判定逻辑。
+    """
+    def numbers(values, scale=1.0, spec="{:.2f}"):
+        try:
+            return "[" + ", ".join(spec.format(float(v) * scale) for v in values) + "]"
+        except (TypeError, ValueError):
+            return str(values)
+
+    error = state.get("last_error")
+    name = getattr(error, "name", error)
+    return (f"last_error={name} ready={state.get('is_ready_to_move')} "
+            f"active={state.get('has_active_motion')} "
+            f"fired={state.get('has_fired_condition')} "
+            f"joints={numbers(state.get('joint_position'), math.degrees(1.0))}deg "
+            f"tcp={numbers(state.get('cartesian_position'), 1000.0)}mm "
+            f"abc={numbers(state.get('cartesian_orientation'), 1.0, '{:.3f}')}rad")
+
+
 def wait_until(robot, target_m, abc, timeout_s):
     deadline = monotonic() + timeout_s
     not_ready = 0
+    last_state = None
     while monotonic() < deadline:
         state = checked_state(robot)
+        last_state = state
         if not state["is_ready_to_move"]:
             not_ready += 1
             if not_ready >= READY_DROP_SAMPLES:
-                raise RuntimeError("移动期间机械臂退出就绪状态")
+                raise RuntimeError(
+                    f"移动期间机械臂退出就绪状态（连续 {not_ready} 帧；{_state_brief(state)}）")
             sleep(0.15)
             continue
         not_ready = 0
         if not state["has_active_motion"] and near_pose(state, target_m, abc):
             return state
         sleep(0.15)
-    raise RuntimeError(f"{timeout_s:.0f} 秒内未确认到位，流程终止")
+    detail = f"；最后状态：{_state_brief(last_state)}" if last_state is not None else "；未读到状态帧"
+    raise RuntimeError(f"{timeout_s:.0f} 秒内未确认到位，流程终止{detail}")
 
 
 FAILURE_CLASSES = ("感知", "标定定位", "运动", "夹持", "掉落放置", "通信")
