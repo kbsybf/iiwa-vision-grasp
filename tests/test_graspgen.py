@@ -308,6 +308,11 @@ class VerticalExecutableTests(unittest.TestCase):
         self.assertEqual([s["name"] for s in res["plan"]["steps"]],
                          ["pre_grasp", "descend", "close", "lift", "transfer", "open"])
         self.assertIn("place_tcp_mm", g)
+        # 35° 的 A7 对齐是执行前必做相位，节拍预算必须显式挂待实测缺口
+        budget = res["plan"]["budget"]
+        self.assertAlmostEqual(budget["a7_align_deg"], 35.0, delta=0.1)
+        self.assertIn("align_a7", budget["gaps"])
+        self.assertIsNone([p for p in budget["phases"] if p["name"] == "align_a7"][0]["s"])
 
         # 输出可直接通过 grasp_run.plan_a7_alignment 与 5° 起点闸门（转完 A7 后）
         import sys

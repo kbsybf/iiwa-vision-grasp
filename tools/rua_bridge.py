@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
+import queue
 import subprocess
 import sys
 import tempfile
@@ -63,6 +65,12 @@ MAX_STEP_MM = 250.0
 MAX_SPEED_MM_S = 80.0
 MAX_TILT_DEG = 5.0
 MAX_ABS_A7_DEG = 165.0
+# 纯 A7 原地转腕（A1-A6 不动）安全提速：默认 20% 关节速度（约 27°/s）、30°/步（低于 47° 柜侧拒接阈值）
+A7_ALIGN_SPEED_REL = 0.20
+A7_ALIGN_MAX_SPEED_REL = 0.30
+A7_ALIGN_MAX_STEP_DEG = 30.0
+A7_ALIGN_MAX_STEP_CAP_DEG = 35.0
+A7_ALIGN_POLL_S = 0.05
 
 
 def _load_cell_config(config_path: Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
@@ -97,9 +105,17 @@ class RobotControllerAdapter:
     """Thread-safe wrapper around LibIiwa + AG-95 (or mock state for offline/camera-only checks)."""
 
     def __init__(self, cell_cfg: dict[str, Any], *, connect_robot: bool = True,
-                 mock_state: dict[str, Any] | None = None):
+                 mock_state: dict[str, Any] | None = None,
+                 a7_speed_rel: float = A7_ALIGN_SPEED_REL,
+                 a7_max_step_deg: float = A7_ALIGN_MAX_STEP_DEG):
+        if not math.isfinite(a7_speed_rel) or not (0.0 < float(a7_speed_rel) <= A7_ALIGN_MAX_SPEED_REL):
+            raise ValueError(f"a7_speed_rel={a7_speed_rel} out of (0, {A7_ALIGN_MAX_SPEED_REL}]")
+        if not math.isfinite(a7_max_step_deg) or not (1.0 <= float(a7_max_step_deg) <= A7_ALIGN_MAX_STEP_CAP_DEG):
+            raise ValueError(f"a7_max_step_deg={a7_max_step_deg} out of [1.0, {A7_ALIGN_MAX_STEP_CAP_DEG}]")
         self.t_grasp_tcp = cell_cfg["T_grasp_tcp"]
         self.tool_abc_rad = cell_cfg["tool_abc_rad"]
+        self.a7_speed_rel = float(a7_speed_rel)
+        self.a7_max_step_deg = float(a7_max_step_deg)
         self._lock = threading.RLock()
         self._robot = None
         self._connected = False
@@ -358,7 +374,12 @@ class RobotControllerAdapter:
             mz.require_accepted(robot.set_control_mode(ControlMode.CONTROL_MODE_POSITION), "位置控制")
             mz.require_accepted(robot.set_execution_type(ExecutionType.EXECUTION_TYPE_ASYNCHRONOUS), "异步执行")
             if pre["delta_yaw_deg"] is not None and abs(pre["delta_yaw_deg"]) > 0.5:
-                grasp_run.align_a7_to_plan(robot, abc_rad)
+                grasp_run.align_a7_to_plan(
+                    robot, abc_rad,
+                    max_step_deg=self.a7_max_step_deg,
+                    speed_rel=self.a7_speed_rel,
+                    poll_s=A7_ALIGN_POLL_S,
+                )
             if step_mm >= 0.3:
                 mz.require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_LIN), "LIN")
                 mz.require_accepted(robot.set_desired_cartesian_velocity(speed_mm_s / 1000.0), "设置速度")
@@ -450,19 +471,30 @@ class RobotControllerAdapter:
 
 
 class CameraCaptureAdapter:
-    """Calls tools/capture_rgbd_frame.py under RobotVison .venv (or replays a mock .rgbd)."""
+    """Manages tools/capture_rgbd_frame.py under RobotVison .venv (persistent worker or one-shot)."""
 
     def __init__(self, *, mock_rgbd_bytes: bytes | None = None,
                  robotvision_py: Path = ROBOTVISION_PY,
                  capture_script: Path = CAPTURE_SCRIPT,
                  max_attempts: int = 3,
-                 retry_delay_s: float = 0.8):
+                 retry_delay_s: float = 0.8,
+                 persistent: bool = True,
+                 grab_timeout_s: float = 15.0):
         self._mock_rgbd_bytes = mock_rgbd_bytes
         self._py = Path(robotvision_py)
         self._script = Path(capture_script)
         self._max_attempts = max(1, int(max_attempts))
         self._retry_delay_s = max(0.0, float(retry_delay_s))
+        self._persistent = bool(persistent)
+        self._grab_timeout_s = float(grab_timeout_s)
         self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._line_q: queue.Queue[str | None] | None = None
+        self._reader_thread: threading.Thread | None = None
+
+    @property
+    def persistent(self) -> bool:
+        return self._persistent
 
     @property
     def ready(self) -> bool:
@@ -485,31 +517,179 @@ class CameraCaptureAdapter:
         cwd = str(ROBOTVISION_ROOT) if ROBOTVISION_ROOT.exists() else None
         return env, cwd
 
+    def _stop_worker_locked(self):
+        proc = self._proc
+        self._proc = None
+        self._line_q = None
+        self._reader_thread = None
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None and proc.stdin is not None:
+                try:
+                    proc.stdin.write("QUIT\n")
+                    proc.stdin.flush()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        finally:
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+    def _start_worker_locked(self):
+        self._stop_worker_locked()
+        env, cwd = self._build_capture_env()
+        proc = subprocess.Popen(
+            [str(self._py), "-u", str(self._script), "--worker",
+             "--timeout-s", str(max(5.0, self._grab_timeout_s - 2.0))],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+            cwd=cwd,
+        )
+        line_q: queue.Queue[str | None] = queue.Queue()
+
+        def _pump():
+            try:
+                assert proc.stdout is not None
+                for raw in proc.stdout:
+                    line_q.put(raw.rstrip("\r\n"))
+            finally:
+                line_q.put(None)
+
+        reader = threading.Thread(target=_pump, name="camera-worker-stdout", daemon=True)
+        reader.start()
+        self._proc = proc
+        self._line_q = line_q
+        self._reader_thread = reader
+
+        deadline = time.monotonic() + 25.0
+        tail: list[str] = []
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                self._stop_worker_locked()
+                raise RuntimeError("图漾常驻 worker 启动超时" + (f": {' | '.join(tail[-5:])}" if tail else ""))
+            try:
+                line = line_q.get(timeout=rem)
+            except queue.Empty:
+                self._stop_worker_locked()
+                raise RuntimeError("图漾常驻 worker 启动超时")
+            if line is None:
+                rc = proc.poll()
+                self._stop_worker_locked()
+                raise RuntimeError(f"图漾常驻 worker 提前退出 (exit={rc}): {' | '.join(tail[-5:])}")
+            if line == "RUA_CAP_READY":
+                print("[rua-bridge] 图漾 FM851-E2 常驻采帧 worker 已就绪", flush=True)
+                return
+            tail.append(line)
+
+    def warmup(self):
+        if self._mock_rgbd_bytes is not None or not self._persistent or not self.ready:
+            return
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                try:
+                    self._start_worker_locked()
+                except Exception as err:
+                    print(f"[rua-bridge] 图漾常驻 worker 预热失败（首次 /capture 时将重试）: {err}", flush=True)
+
+    def _capture_via_worker_locked(self) -> bytes:
+        if self._proc is None or self._proc.poll() is not None or self._line_q is None:
+            self._start_worker_locked()
+        assert self._proc is not None and self._proc.stdin is not None and self._line_q is not None
+        # Drain any stale SDK debug lines
+        while not self._line_q.empty():
+            try:
+                self._line_q.get_nowait()
+            except queue.Empty:
+                break
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "frame.rgbd"
+            self._proc.stdin.write(f"GRAB {out_path}\n")
+            self._proc.stdin.flush()
+            deadline = time.monotonic() + self._grab_timeout_s
+            tail: list[str] = []
+            while True:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    self._stop_worker_locked()
+                    raise RuntimeError(f"图漾常驻采帧超时 ({self._grab_timeout_s:.1f} s)")
+                try:
+                    line = self._line_q.get(timeout=rem)
+                except queue.Empty:
+                    self._stop_worker_locked()
+                    raise RuntimeError(f"图漾常驻采帧超时 ({self._grab_timeout_s:.1f} s)")
+                if line is None:
+                    rc = self._proc.poll()
+                    self._stop_worker_locked()
+                    raise RuntimeError(f"图漾常驻 worker 异常退出 (exit={rc}): {' | '.join(tail[-5:])}")
+                if line.startswith("RUA_CAP_OK "):
+                    if not out_path.exists():
+                        raise RuntimeError("图漾常驻 worker 返回 OK 但输出文件缺失")
+                    return out_path.read_bytes()
+                if line.startswith("RUA_CAP_ERR "):
+                    raise RuntimeError(f"图漾常驻采帧失败: {line[12:].strip()}")
+                tail.append(line)
+
+    def _capture_one_shot_locked(self) -> bytes:
+        env, cwd = self._build_capture_env()
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "frame.rgbd"
+            proc = subprocess.run(
+                [str(self._py), str(self._script), "--out", str(out_path)],
+                capture_output=True, text=True, timeout=25.0, check=False,
+                env=env, cwd=cwd,
+            )
+            if proc.returncode == 0 and out_path.exists():
+                return out_path.read_bytes()
+            detail = (proc.stderr or proc.stdout).strip()
+            raise RuntimeError(f"图漾采帧失败 (exit={proc.returncode}): {detail}")
+
     def capture_bytes(self) -> bytes:
         if self._mock_rgbd_bytes is not None:
             return self._mock_rgbd_bytes
         if not self.ready:
             raise RuntimeError(f"相机采集依赖缺失: {self._py} 或 {self._script}")
-        env, cwd = self._build_capture_env()
         last_err: str = ""
         with self._lock:
             for attempt in range(1, self._max_attempts + 1):
-                with tempfile.TemporaryDirectory() as tmp:
-                    out_path = Path(tmp) / "frame.rgbd"
-                    proc = subprocess.run(
-                        [str(self._py), str(self._script), "--out", str(out_path)],
-                        capture_output=True, text=True, timeout=25.0, check=False,
-                        env=env, cwd=cwd,
-                    )
-                    if proc.returncode == 0 and out_path.exists():
-                        return out_path.read_bytes()
-                    detail = (proc.stderr or proc.stdout).strip()
-                    last_err = f"图漾采帧失败 (exit={proc.returncode}): {detail}"
+                try:
+                    if self._persistent:
+                        return self._capture_via_worker_locked()
+                    return self._capture_one_shot_locked()
+                except Exception as err:
+                    last_err = str(err)
+                    if self._persistent:
+                        self._stop_worker_locked()
                     if attempt < self._max_attempts:
                         print(f"[rua-bridge] /capture 第 {attempt}/{self._max_attempts} 次失败，重试中: {last_err}",
                               flush=True)
                         time.sleep(self._retry_delay_s)
             raise RuntimeError(last_err)
+
+    def close(self):
+        with self._lock:
+            self._stop_worker_locked()
 
 
 def create_bridge_server(host: str, port: int, controller: RobotControllerAdapter,
@@ -544,18 +724,31 @@ def create_bridge_server(host: str, port: int, controller: RobotControllerAdapte
                         "robot_model": "KUKA iiwa 14 R820",
                         "robot_connected": controller.connected or controller._mock_mode,
                         "camera_ready": camera.ready,
+                        "camera_persistent": camera.persistent,
                         "gripper_ready": controller.gripper_ready(),
                         "allow_motion": bool(allow_motion),
+                        "a7_speed_rel": controller.a7_speed_rel,
+                        "a7_max_step_deg": controller.a7_max_step_deg,
                     })
                 elif path == "/snapshot":
                     self._send_json(HTTPStatus.OK, controller.snapshot())
                 elif path == "/capture":
                     raw = camera.capture_bytes()
-                    self.send_response(HTTPStatus.OK)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Content-Length", str(len(raw)))
-                    self.end_headers()
-                    self.wfile.write(raw)
+                    accept_enc = self.headers.get("Accept-Encoding", "").lower()
+                    if "gzip" in accept_enc:
+                        body = gzip.compress(raw, compresslevel=1)
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.send_header("Content-Encoding", "gzip")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                    else:
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/octet-stream")
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        self.wfile.write(raw)
                 else:
                     self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Unknown path: {path}"})
             except Exception as err:
@@ -597,24 +790,41 @@ def main(argv=None):
                     help="解锁 /execute 真机运动（默认关闭，仅只读/preflight）")
     ap.add_argument("--no-robot", action="store_true",
                     help="不监听 LibIiwa，用竖直 SAFE 静态快照配合真实相机做只读联调")
+    ap.add_argument("--one-shot-camera", action="store_true",
+                    help="禁用常驻图漾采帧 worker，回退每次新起子进程采帧")
+    ap.add_argument("--no-warmup", action="store_true",
+                    help="启动时不预先预热常驻相机 worker（改为首次 /capture 懒加载）")
+    ap.add_argument("--a7-speed-rel", type=float, default=A7_ALIGN_SPEED_REL,
+                    help=f"纯 A7 转腕关节相对速度 (0, {A7_ALIGN_MAX_SPEED_REL}]，默认 {A7_ALIGN_SPEED_REL}")
+    ap.add_argument("--a7-max-step-deg", type=float, default=A7_ALIGN_MAX_STEP_DEG,
+                    help=f"纯 A7 转腕单步最大角度 [1, {A7_ALIGN_MAX_STEP_CAP_DEG}]°，默认 {A7_ALIGN_MAX_STEP_DEG}")
     args = ap.parse_args(argv)
 
     if args.host not in ("127.0.0.1", "localhost"):
         ap.error("出于安全考虑仅允许绑定 127.0.0.1，请使用 ssh -R 转发到云端")
 
     cell_cfg = _load_cell_config(args.config)
-    controller = RobotControllerAdapter(cell_cfg, connect_robot=not args.no_robot)
-    camera = CameraCaptureAdapter()
+    controller = RobotControllerAdapter(
+        cell_cfg,
+        connect_robot=not args.no_robot,
+        a7_speed_rel=args.a7_speed_rel,
+        a7_max_step_deg=args.a7_max_step_deg,
+    )
+    camera = CameraCaptureAdapter(persistent=not args.one_shot_camera)
+    if camera.persistent and not args.no_warmup:
+        threading.Thread(target=camera.warmup, name="camera-warmup", daemon=True).start()
     server = create_bridge_server(args.host, args.port, controller, camera, allow_motion=args.allow_motion)
     print(f"Windows KUKA RUA Bridge listening on http://{args.host}:{args.port} "
           f"(allow_motion={args.allow_motion}, robot={'mock-safe' if args.no_robot else 'live-libiiwa'}, "
-          f"camera_ready={camera.ready})", flush=True)
+          f"camera_ready={camera.ready}, camera_persistent={camera.persistent}, "
+          f"a7_speed_rel={controller.a7_speed_rel}, a7_max_step_deg={controller.a7_max_step_deg})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        camera.close()
         controller.close()
 
 

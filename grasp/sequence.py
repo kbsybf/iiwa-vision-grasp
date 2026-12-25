@@ -21,6 +21,8 @@ DEFAULTS = {
 }
 
 CYCLE_TARGET_S = 30.0
+# 与 grasp_run.align_a7_to_plan 的「无需转腕」判据一致：|delta_yaw| <= 0.5° 不发关节指令。
+A7_ALIGN_TOL_DEG = 0.5
 
 
 def _params(overrides):
@@ -67,7 +69,8 @@ def _phase(name, seconds, basis):
             "basis": basis}
 
 
-def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_mm=None):
+def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_mm=None,
+         a7_align_deg=None):
     """Return the step list. Without place_mm the sequence stops after the lift.
 
     place_tcp_mm 会给定时作为 transfer 下发的 TCP 目标，place_mm 继续只表示落点
@@ -75,7 +78,16 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_m
 
     from_pose_mm 是"按下采图那一刻"的 TCP 位置（World，mm）。给了才计入空行程；
     不给就把这一相位记为待实测——不能按 0 秒算，否则验收口径被系统性低估。
+
+    a7_align_deg 是执行前需要原地转 A7 的偏航角（度，来自 auto_yaw / GraspGen 的
+    delta_yaw）。绝对值超过 A7_ALIGN_TOL_DEG 时会额外挂一个 ``align_a7`` 相位；
+    该相位在真实系统里是不定步数、5% 关节速度的转动，离线没有实测周期，故按
+    "待实测" 缺口记，避免在漏掉它的情况下给出 "fits" 的节拍结论。
     """
+    if a7_align_deg is not None:
+        a7_align_deg = float(a7_align_deg)
+        if not np.isfinite(a7_align_deg):
+            raise ValueError("a7_align_deg must be finite or None")
     t_world_tcp = validate_rigid(t_world_tcp, "T_world_tcp")
     params, warnings = _params(params)
 
@@ -116,6 +128,12 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_m
     else:
         phases.append(_phase("perceive", params["perception_s"], "参数"))
         known += params["perception_s"]
+
+    align_required = (a7_align_deg is not None
+                      and abs(a7_align_deg) > A7_ALIGN_TOL_DEG)
+    if align_required:
+        phases.append(_phase(
+            "align_a7", None, f"待实测（执行前原地转 A7 {a7_align_deg:+.2f}°）"))
 
     approach = None
     if from_pose_mm is not None:
@@ -158,6 +176,9 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_m
 
     if params["perception_s"] is None:
         warnings.append("节拍缺口：perception_s 未实测，节拍不含采图与感知耗时")
+    if align_required:
+        warnings.append(
+            f"节拍缺口：A7 对齐需原地转 {a7_align_deg:+.2f}°（5% 关节速度分步），耗时待实测")
     if approach is None:
         warnings.append("节拍缺口：未给 from_pose_mm，节拍不含采图位姿到 pre_grasp 的空行程")
     if decision == "over":
@@ -174,6 +195,7 @@ def plan(t_world_tcp, place_mm=None, params=None, from_pose_mm=None, place_tcp_m
             "phases": phases,
             "known_s": round(known, 1),
             "gaps": gaps,
+            "a7_align_deg": round(a7_align_deg, 2) if a7_align_deg is not None else None,
             "scope": "full" if place_mm is not None else "partial（缺 place_mm，只到抬升）",
             "assumptions": [
                 "下降/抬升/转移耗时由几何距离与 plan 参数速度推算，未与实机安全速度核对",

@@ -1,0 +1,249 @@
+{
+  "schema_version": 1,
+  "setup": "eye-to-hand",
+  "status": "validation_consistent",
+  "matrix_definition": "T_world_camera maps camera optical coordinates to the selected robot World reference",
+  "translation_unit": "mm",
+  "T_world_camera": [
+    [
+      0.9947010960038372,
+      -0.01273237057278055,
+      0.1020177256576642,
+      -178.091902799506
+    ],
+    [
+      0.05909931007134949,
+      -0.7411490796408271,
+      -0.6687341125564379,
+      1154.8507228958272
+    ],
+    [
+      0.08412491401395633,
+      0.6712197318964584,
+      -0.736469327504542,
+      730.4084778189385
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "T_camera_world": [
+    [
+      0.9947010960038372,
+      0.059099310071349435,
+      0.08412491401395622,
+      47.45177955395205
+    ],
+    [
+      -0.012732370572780543,
+      -0.7411490796408262,
+      0.6712197318964576,
+      363.3844356378029
+    ],
+    [
+      0.10201772565766419,
+      -0.6687341125564372,
+      -0.736469327504541,
+      1328.3800446554815
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "T_end_board": [
+    [
+      -0.715147068832934,
+      0.013374178560881423,
+      -0.6988460497759754,
+      32.472367663930854
+    ],
+    [
+      0.6980513417823804,
+      -0.03768968902569533,
+      -0.7150551108669634,
+      -23.72702712606627
+    ],
+    [
+      -0.035902565026497406,
+      -0.9991999893359536,
+      0.01761780734229073,
+      310.4543844352559
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "settings": {
+    "cols": 8,
+    "rows": 8,
+    "square_mm": 12.0,
+    "end_frame": "flange",
+    "world_reference": "World",
+    "length_unit": "mm",
+    "angle_unit": "deg",
+    "schema_version": 1,
+    "camera_sn": "207000120550",
+    "setup": "eye-to-hand",
+    "euler_definition": "Rz(A) @ Ry(B) @ Rx(C)",
+    "stored_translation_unit": "mm",
+    "preview_rotation_deg": 180,
+    "saved_image_orientation": "original SDK",
+    "created_utc": "2026-12-23T07:37:15.245986+00:00"
+  },
+  "train": {
+    "count": 15,
+    "mean_corner_rmse_mm": 3.5958637531971878,
+    "max_corner_error_mm": 8.768531488766516
+  },
+  "validation": {
+    "count": 3,
+    "mean_corner_rmse_mm": 3.9437793526008362,
+    "max_corner_error_mm": 5.361024375880166
+  },
+  "residuals": [
+    {
+      "sample_id": "20261223_153812_588232",
+      "split": "train",
+      "corner_rmse_mm": 7.070252724772812,
+      "max_corner_error_mm": 8.768531488766516,
+      "rotation_error_deg": 2.2046637344886197
+    },
+    {
+      "sample_id": "20261223_153922_588561",
+      "split": "train",
+      "corner_rmse_mm": 4.785731924517413,
+      "max_corner_error_mm": 6.385876065567972,
+      "rotation_error_deg": 2.056133913961701
+    },
+    {
+      "sample_id": "20261223_154016_011355",
+      "split": "train",
+      "corner_rmse_mm": 3.0192987121608543,
+      "max_corner_error_mm": 4.403531296005273,
+      "rotation_error_deg": 1.6536633977101394
+    },
+    {
+      "sample_id": "20261223_154128_512687",
+      "split": "train",
+      "corner_rmse_mm": 5.772667841501146,
+      "max_corner_error_mm": 7.467862372326197,
+      "rotation_error_deg": 2.296279769630329
+    },
+    {
+      "sample_id": "20261223_154258_614756",
+      "split": "train",
+      "corner_rmse_mm": 5.785263441772633,
+      "max_corner_error_mm": 7.061107318998691,
+      "rotation_error_deg": 2.0943054942897574
+    },
+    {
+      "sample_id": "20261223_154746_162753",
+      "split": "train",
+      "corner_rmse_mm": 1.557005931888619,
+      "max_corner_error_mm": 2.260295088844936,
+      "rotation_error_deg": 0.8703292739747893
+    },
+    {
+      "sample_id": "20261223_154842_967807",
+      "split": "train",
+      "corner_rmse_mm": 2.0673766371929756,
+      "max_corner_error_mm": 2.9037710370230116,
+      "rotation_error_deg": 1.1180178326819132
+    },
+    {
+      "sample_id": "20261223_154940_736598",
+      "split": "train",
+      "corner_rmse_mm": 2.401104081581872,
+      "max_corner_error_mm": 2.6475051147400053,
+      "rotation_error_deg": 0.8821549004920656
+    },
+    {
+      "sample_id": "20261223_155023_163206",
+      "split": "train",
+      "corner_rmse_mm": 3.8223277964974094,
+      "max_corner_error_mm": 4.932946723207069,
+      "rotation_error_deg": 1.2394587657949327
+    },
+    {
+      "sample_id": "20261223_155102_696726",
+      "split": "train",
+      "corner_rmse_mm": 3.563045879482568,
+      "max_corner_error_mm": 4.620507728407456,
+      "rotation_error_deg": 1.4379760189999466
+    },
+    {
+      "sample_id": "20261223_155141_870831",
+      "split": "train",
+      "corner_rmse_mm": 3.0342644645525745,
+      "max_corner_error_mm": 4.147954067273458,
+      "rotation_error_deg": 1.2790433409948005
+    },
+    {
+      "sample_id": "20261223_155222_047821",
+      "split": "train",
+      "corner_rmse_mm": 3.6307690982272605,
+      "max_corner_error_mm": 4.180712702386782,
+      "rotation_error_deg": 1.123024049651575
+    },
+    {
+      "sample_id": "20261223_155304_082778",
+      "split": "train",
+      "corner_rmse_mm": 3.040950649032118,
+      "max_corner_error_mm": 3.7635380688925006,
+      "rotation_error_deg": 1.0638222178047838
+    },
+    {
+      "sample_id": "20261223_155343_321884",
+      "split": "train",
+      "corner_rmse_mm": 3.179799629039223,
+      "max_corner_error_mm": 3.8708108382873045,
+      "rotation_error_deg": 0.7097036189142835
+    },
+    {
+      "sample_id": "20261223_155422_120480",
+      "split": "train",
+      "corner_rmse_mm": 1.2080974857383373,
+      "max_corner_error_mm": 1.4490036682671408,
+      "rotation_error_deg": 0.685853279641547
+    },
+    {
+      "sample_id": "20261223_155518_876415",
+      "split": "validation",
+      "corner_rmse_mm": 4.216816925819186,
+      "max_corner_error_mm": 5.055651316280932,
+      "rotation_error_deg": 0.8831053120653092
+    },
+    {
+      "sample_id": "20261223_155609_794840",
+      "split": "validation",
+      "corner_rmse_mm": 2.9453257946157327,
+      "max_corner_error_mm": 3.1911789478228103,
+      "rotation_error_deg": 0.7860582068037789
+    },
+    {
+      "sample_id": "20261223_155650_811182",
+      "split": "validation",
+      "corner_rmse_mm": 4.669195337367588,
+      "max_corner_error_mm": 5.361024375880166,
+      "rotation_error_deg": 0.8113214098852475
+    }
+  ],
+  "rotation_excitation_singular_values_rad": [
+    1.2851130873898837,
+    0.8402575901636544,
+    0.6382587085211743
+  ],
+  "method": "OpenCV PARK; inverse(T_world_end) supplied as gripper2base",
+  "validation_note": "Held-out board consistency only. Not independent robot pointing accuracy. Max <20mm is a provisional screening threshold.",
+  "robot_executable": false,
+  "warning": "Verify real pointing accuracy, World definition, TCP and grasp geometry before use. No robot commands sent."
+}
