@@ -143,7 +143,7 @@ class RuaBridgeTests(unittest.TestCase):
         import os
         from unittest import mock
 
-        cam = rua_bridge.CameraCaptureAdapter(max_attempts=3, retry_delay_s=0.0)
+        cam = rua_bridge.CameraCaptureAdapter(max_attempts=3, retry_delay_s=0.0, persistent=False)
         with mock.patch.dict(os.environ, {"PYTHONPATH": "bad_path", "VIRTUAL_ENV": "bad_venv"}):
             env, _ = cam._build_capture_env()
         self.assertNotIn("PYTHONPATH", env)
@@ -163,6 +163,65 @@ class RuaBridgeTests(unittest.TestCase):
             data = cam.capture_bytes()
         self.assertEqual(calls["n"], 2)
         self.assertEqual(data, self.rgbd)
+
+    def test_persistent_camera_worker_grabs_fresh_and_ignores_sdk_noise(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "fake_worker.py"
+            stub.write_text(
+                "import sys\n"
+                "from pathlib import Path\n"
+                "payload = Path(sys.argv[0]).with_name('payload.rgbd').read_bytes()\n"
+                "print('[sdk-debug] noisy init line', flush=True)\n"
+                "print('RUA_CAP_READY', flush=True)\n"
+                "for line in sys.stdin:\n"
+                "    s = line.strip()\n"
+                "    if s == 'QUIT':\n"
+                "        break\n"
+                "    if s.startswith('GRAB '):\n"
+                "        out = Path(s[5:].strip())\n"
+                "        out.write_bytes(payload)\n"
+                "        print('[sdk-debug] frame ok', flush=True)\n"
+                "        print(f'RUA_CAP_OK {len(payload)}', flush=True)\n",
+                encoding="utf-8",
+            )
+            stub.with_name("payload.rgbd").write_bytes(self.rgbd)
+            cam = rua_bridge.CameraCaptureAdapter(
+                robotvision_py=Path(sys.executable),
+                capture_script=stub,
+                persistent=True,
+                grab_timeout_s=5.0,
+            )
+            self.addCleanup(cam.close)
+            b1 = cam.capture_bytes()
+            pid1 = cam._proc.pid
+            b2 = cam.capture_bytes()
+            pid2 = cam._proc.pid
+            self.assertEqual(b1, self.rgbd)
+            self.assertEqual(b2, self.rgbd)
+            self.assertEqual(pid1, pid2)
+            cam.close()
+            self.assertIsNone(cam._proc)
+
+    def test_capture_optional_gzip_and_a7_speed_caps(self):
+        import gzip
+        base, _ = self._start_server(allow_motion=False)
+        h = self._req(base + "/health")
+        self.assertAlmostEqual(h["a7_speed_rel"], rua_bridge.A7_ALIGN_SPEED_REL)
+        self.assertAlmostEqual(h["a7_max_step_deg"], rua_bridge.A7_ALIGN_MAX_STEP_DEG)
+
+        req = urllib.request.Request(base + "/capture", headers={"Accept-Encoding": "gzip"})
+        with self.opener.open(req, timeout=5.0) as resp:
+            self.assertEqual(resp.headers.get("Content-Encoding"), "gzip")
+            raw = gzip.decompress(resp.read())
+        self.assertEqual(raw, self.rgbd)
+
+        with self.assertRaises(ValueError):
+            rua_bridge.RobotControllerAdapter(self.cell_cfg, connect_robot=False, a7_speed_rel=0.5)
+        with self.assertRaises(ValueError):
+            rua_bridge.RobotControllerAdapter(self.cell_cfg, connect_robot=False, a7_max_step_deg=50.0)
+        with self.assertRaises(ValueError):
+            rua_bridge.grasp_run.home_to_joints(None, rua_bridge.SAFE_JOINTS_DEG, speed_rel=0.5)
 
     def test_home_requires_allow_motion_and_returns_safe_pose(self):
         ro_base, _ = self._start_server(allow_motion=False)

@@ -56,8 +56,10 @@ START_ABOVE_GRASP_MM = 0.0
 # 必须余量充足，复位后再过原有 5° 起点闸门，不放宽闸门。
 HOME_JOINT_MIN_MARGIN_DEG = 10.0
 HOME_JOINT_SPEED_REL = 0.05
+HOME_MAX_SPEED_REL = 0.35
 HOME_JOINT_TIMEOUT_S = 60.0
 HOME_JOINT_TOL_DEG = 0.5
+HOME_POLL_S = 0.15
 # 12-22 现场实测：一次 PTP 跨 47° 回 SAFE 会被柜侧拒绝，6 步插值（约 8°/步）稳定通过。
 # 这里按最大单轴跨度自动分步，每步不超过 HOME_MAX_STEP_DEG；终步连续静止确认消除
 # 到位后 has_active_motion 偶发回弹一帧导致的误中止。
@@ -72,7 +74,9 @@ def joint_margins_deg(state):
 
 
 def home_to_joints(robot, joints_deg, timeout_s=HOME_JOINT_TIMEOUT_S,
-                   max_step_deg=HOME_MAX_STEP_DEG):
+                   max_step_deg=HOME_MAX_STEP_DEG,
+                   speed_rel=HOME_JOINT_SPEED_REL,
+                   poll_s=HOME_POLL_S):
     """关节 PTP 把 7 轴带到给定安全构型（度），返回到位后的 state。
 
     目标角度本身就越限或余量不足时先拒绝，不下发任何指令；若当前关节距目标跨度
@@ -84,6 +88,10 @@ def home_to_joints(robot, joints_deg, timeout_s=HOME_JOINT_TIMEOUT_S,
         raise ValueError("home joints 必须是 7 个有限角度（度）")
     if not np.isfinite(max_step_deg) or max_step_deg <= 0:
         raise ValueError("max_step_deg 必须是正数")
+    if not np.isfinite(speed_rel) or not (0.0 < float(speed_rel) <= HOME_MAX_SPEED_REL):
+        raise ValueError(f"speed_rel={speed_rel} 超出安全范围 (0, {HOME_MAX_SPEED_REL:g}]")
+    if not np.isfinite(poll_s) or float(poll_s) <= 0:
+        raise ValueError("poll_s 必须是正数")
     for index, (value, limit) in enumerate(
             zip(np.degrees(target), statecheck.JOINT_LIMIT_DEG), 1):
         margin = limit - abs(value)
@@ -98,9 +106,11 @@ def home_to_joints(robot, joints_deg, timeout_s=HOME_JOINT_TIMEOUT_S,
 
     tolerance = np.radians(HOME_JOINT_TOL_DEG)
     require_accepted(robot.set_motion_type(MotionType.MOTION_TYPE_PTP), "设置 PTP（复位）")
-    require_accepted(robot.set_desired_joint_velocity_rel(HOME_JOINT_SPEED_REL), "设置关节速度")
+    require_accepted(robot.set_desired_joint_velocity_rel(float(speed_rel)), "设置关节速度")
 
     state = start
+    settle_sleep_s = min(0.05, float(poll_s))
+    move_sleep_s = float(poll_s)
     for step_idx in range(1, num_steps + 1):
         waypoint = q0 + (target - q0) * (step_idx / num_steps)
         label = (f"下发关节复位 ({step_idx}/{num_steps})"
@@ -121,10 +131,10 @@ def home_to_joints(robot, joints_deg, timeout_s=HOME_JOINT_TIMEOUT_S,
                     if settled >= needed_settled:
                         arrived = True
                         break
-                    sleep(0.05)
+                    sleep(settle_sleep_s)
                 else:
                     settled = 0
-                    sleep(0.15)
+                    sleep(move_sleep_s)
             if not arrived:
                 raise RuntimeError(f"{timeout_s:.0f} 秒内未确认关节复位到位")
         except (RuntimeError, KeyboardInterrupt):
@@ -183,7 +193,8 @@ def plan_a7_alignment(state, plan_abc, max_tilt_deg=5.0, max_tilt_diff_deg=2.0):
 
 
 def align_a7_to_plan(robot, plan_abc, max_tilt_deg=5.0, max_tilt_diff_deg=2.0,
-                     timeout_s=HOME_JOINT_TIMEOUT_S, max_step_deg=HOME_MAX_STEP_DEG):
+                     timeout_s=HOME_JOINT_TIMEOUT_S, max_step_deg=HOME_MAX_STEP_DEG,
+                     speed_rel=HOME_JOINT_SPEED_REL, poll_s=HOME_POLL_S):
     """高位原地仅转 A7，使当前竖直姿态的 yaw 对齐 ``plan_abc``。"""
     state = checked_state(robot)
     plan_info = plan_a7_alignment(state, plan_abc, max_tilt_deg=max_tilt_deg,
@@ -191,9 +202,11 @@ def align_a7_to_plan(robot, plan_abc, max_tilt_deg=5.0, max_tilt_diff_deg=2.0,
     if abs(plan_info["delta_yaw_deg"]) <= HOME_JOINT_TOL_DEG:
         return state
     print(f"A7 对齐：yaw 变化 {plan_info['delta_yaw_deg']:+.2f}°，"
-          f"A7 → {plan_info['target_a7_deg']:.2f}°")
+          f"A7 → {plan_info['target_a7_deg']:.2f}° "
+          f"(speed_rel={float(speed_rel):.2f}, max_step={float(max_step_deg):g}°)")
     return home_to_joints(robot, plan_info["target_joints_deg"],
-                          timeout_s=timeout_s, max_step_deg=max_step_deg)
+                          timeout_s=timeout_s, max_step_deg=max_step_deg,
+                          speed_rel=speed_rel, poll_s=poll_s)
 
 
 def start_pose_problems(state, steps):
