@@ -116,6 +116,45 @@ class SequenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plan(GRASP, from_pose_mm=[1, 2, float("nan")])
 
+    def test_nonzero_a7_alignment_blocks_fits_verdict(self):
+        # 不转腕且各相位齐全时本可判 fits；需转 A7 时必须挂缺失相位，不得误判合窗。
+        base_params = {"descend_mm_s": 20.0, "perception_s": 1.0}
+        baseline = plan(GRASP, place_mm=[400, -200, 700], params=base_params,
+                        from_pose_mm=[300, 100, 850])
+        self.assertEqual(baseline["cycle_decision"], "fits")
+        self.assertEqual(baseline["budget"]["gaps"], [])
+        self.assertIsNone(baseline["budget"]["a7_align_deg"])
+
+        aligned = plan(GRASP, place_mm=[400, -200, 700], params=base_params,
+                       from_pose_mm=[300, 100, 850], a7_align_deg=12.5)
+        self.assertEqual([p["name"] for p in aligned["budget"]["phases"]],
+                         ["perceive", "align_a7", "approach", "descend", "close",
+                          "lift", "transfer", "open"])
+        phase = aligned["budget"]["phases"][1]
+        self.assertIsNone(phase["s"])
+        self.assertIn("A7", phase["basis"])
+        self.assertEqual(aligned["budget"]["gaps"], ["align_a7"])
+        self.assertEqual(aligned["budget"]["a7_align_deg"], 12.5)
+        self.assertEqual(aligned["cycle_decision"], "unknown")
+        self.assertIsNone(aligned["within_cycle_target"])
+        self.assertTrue(any("A7 对齐" in w for w in aligned["warnings"]))
+        # 未实测相位不贡献秒数，known_s 与不含转腕时相同
+        self.assertAlmostEqual(aligned["estimated_s"], baseline["estimated_s"], delta=0.05)
+
+    def test_tiny_a7_alignment_is_not_a_phase(self):
+        result = plan(GRASP, place_mm=[400, -200, 700],
+                      params={"descend_mm_s": 20.0, "perception_s": 1.0},
+                      from_pose_mm=[300, 100, 850], a7_align_deg=0.4)
+        self.assertEqual(result["cycle_decision"], "fits")
+        self.assertNotIn("align_a7", [p["name"] for p in result["budget"]["phases"]])
+        self.assertEqual(result["budget"]["gaps"], [])
+        self.assertEqual(result["budget"]["a7_align_deg"], 0.4)
+
+    def test_bad_a7_alignment_rejected(self):
+        for value in (float("nan"), float("inf"), -float("inf")):
+            with self.assertRaises(ValueError):
+                plan(GRASP, a7_align_deg=value)
+
     def test_clearance_outside_band_warns(self):
         # 节拍缺口警告恒在，这里只查"净空越界"这一条
         def band_warn(result):

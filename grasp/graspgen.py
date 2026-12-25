@@ -568,7 +568,8 @@ def to_vertical_executable(data, config, policy=None, frame_id=None, object_heig
             grasp_warnings.append(
                 f"目标最高点 Z={cloud_max_z:.1f} mm，自动将 pre_grasp_mm 由 {cur_pre:g} 抬高至 "
                 f"{plan_cfg['pre_grasp_mm']:g} mm 以保证指尖净空 >= {policy['min_pregrasp_clearance_mm']:g} mm")
-    step_plan = plan(top["T_world_tcp"], place, plan_cfg or None, place_tcp_mm=place_tcp)
+    step_plan = plan(top["T_world_tcp"], place, plan_cfg or None, place_tcp_mm=place_tcp,
+                     a7_align_deg=top["delta_yaw_deg"])
     return {
         "status": "candidate",
         "source": UPSTREAM_SOURCE,

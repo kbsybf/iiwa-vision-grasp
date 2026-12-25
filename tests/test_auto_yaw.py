@@ -189,6 +189,14 @@ class PipelineAutoYawTests(unittest.TestCase):
         self.assertTrue(ay["applied"])
         self.assertAlmostEqual(ay["delta_yaw_deg"], 30.0, delta=1.5)
         self.assertAlmostEqual(ay["target_a7_deg"], 50.38, delta=1.5)
+        # 自动转腕必须在节拍预算里显式记为待实测缺口，不能静默漏项
+        budget = res["plan"]["budget"]
+        align_phases = [p for p in budget["phases"] if p["name"] == "align_a7"]
+        self.assertEqual(len(align_phases), 1)
+        self.assertIsNone(align_phases[0]["s"])
+        self.assertIn("align_a7", budget["gaps"])
+        self.assertAlmostEqual(budget["a7_align_deg"], ay["delta_yaw_deg"], delta=1e-6)
+        self.assertNotEqual(res["plan"]["cycle_decision"], "fits")
         # All motion steps in plan must carry the exact same rotated abc_rad
         motion_steps = [s for s in res["plan"]["steps"] if s["motion"] != "gripper"]
         for step in motion_steps:
@@ -201,6 +209,8 @@ class PipelineAutoYawTests(unittest.TestCase):
         self.assertNotIn("auto_yaw", res["grasp"])
         self.assertNotIn("world_orientation", res)
         self.assertAlmostEqual(math.degrees(res["grasp"]["abc_rad"][0]), -135.0, delta=0.1)
+        self.assertNotIn("align_a7", [p["name"] for p in res["plan"]["budget"]["phases"]])
+        self.assertIsNone(res["plan"]["budget"]["a7_align_deg"])
 
     def test_auto_yaw_skips_when_tool_is_tilted(self):
         bg, cur, cfg = _render_oblique_block_scene(50.0, 50.0, 50.0, angle_deg=30.0)

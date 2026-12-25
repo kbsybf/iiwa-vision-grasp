@@ -165,8 +165,11 @@ def _grasp(result, config, surface_points_cam_mm=None):
     if auto_yaw_warnings:
         pose.setdefault("warnings", []).extend(auto_yaw_warnings)
     result["grasp"] = {"status": "ok", **pose}
+    a7_align_deg = None
+    if auto_yaw_info is not None and auto_yaw_info.get("applied"):
+        a7_align_deg = auto_yaw_info.get("delta_yaw_deg")
     result["plan"] = plan(pose["T_world_tcp"], config.get("place_mm"), config.get("plan"),
-                          place_tcp_mm=place_tcp)
+                          place_tcp_mm=place_tcp, a7_align_deg=a7_align_deg)
     return result
 
 

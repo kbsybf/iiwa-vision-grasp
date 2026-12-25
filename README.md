@@ -178,7 +178,7 @@ Sunrise LibIiwa 应用 → iiwa 14 R820 + 以太网夹爪
 
 分组口径写在 `TARGETS`：固定组 10 次全成，随机组 ≥30 次且 ≥90%。样本不够时 `pass=false`，`enough_trials` 单独给出。
 
-CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。`duration_s` 是执行段耗时：`grasp_run.py --log` 从回连完成后（装好精确帧收发）起表，**不含**等待 smartPAD 启动 LibIiwa 的回连耗时，也不含采图/感知与起点位姿到预抓点的空行程；回连阶段失败没有执行段，记实际等待时长。判断 30 s 节拍须把 `duration_s` 与采图感知、空行程实测（见 `sequence.py` 的 `perception_s` / `from_pose_mm`）相加，不能直接拿它当完整循环时间。
+CSV 列固定为 `trial, time, group, pose, target_x_mm, target_y_mm, target_z_mm, actual_x_mm, actual_y_mm, actual_z_mm, error_mm, opening_percent, duration_s, result, failure, note`。`failure` 只取 `无`、感知、标定定位、运动、夹持、掉落放置、通信。`duration_s` 是执行段耗时：`grasp_run.py --log` 从回连完成后（装好精确帧收发）起表，**不含**等待 smartPAD 启动 LibIiwa 的回连耗时，也不含采图/感知与起点位姿到预抓点的空行程；回连阶段失败没有执行段，记实际等待时长。判断 30 s 节拍须把 `duration_s` 与采图感知、起点位姿到预抓点的空行程、执行前 A7 对齐转角（见 `sequence.py` 的 `perception_s` / `from_pose_mm` / `a7_align_deg`）相加，不能直接拿它当完整循环时间。
 
 `actual_*` 与 `error_mm` 由 `grasp_run.py --log` 在下降到位后**自动回填**：`actual_*` 是末端 TCP 的到位回读坐标（World，mm），`error_mm = |actual − target|`（`trials.pose_error_mm`），语义是**执行残差**（指令抓取点 vs 到位回读，量级 0.5–2 mm），**不是**验收用的 20 mm 独立点定位偏差——后者由 `grasp.calibration` 拿未参与标定的独立物理点单独评定（见第七节）；`summarize()` 的 `error_mean_mm` / `error_max_mm` 同样只是执行残差统计，不得当定位验收指标引用。物体落点与目标损坏不在 `actual_*` / `error_mm` 里，需目视/视频确认后人工写进 `note` 或单独台账。下降到位之前就中止的试次（无候选、外参/TCP 缺失、回连失败、起点闸门拒绝）`actual_*` 与 `error_mm` 留空，不补 0。
 
@@ -284,7 +284,7 @@ abc_rad = euler_zyx(T_world_tcp[:3, :3])
 
 步骤字段：`name`、`motion`（`lin`/`ptp`/`gripper`）、`target_mm`、`abc_rad`、`speed_mm_s`；夹爪步骤只有 `gripper_percent`。给 `place_mm` 才生成 `transfer` + `open`，否则序列止于 `lift`。`place_mm` 是方块底面落点，不是 TCP；实测姿态模式下 pipeline 会传入 `place_tcp_mm`（底面点 + 方块高 + 工具补偿反算），`transfer` 下发该 TCP，旧调用不给时仍把 `place_mm` 直接当 TCP。
 
-`estimated_s` 是序列内各段距离/速度加夹爪稳定时间，**不含**从当前位姿到预抓点的空行程。
+`estimated_s` 是序列内各段距离/速度加夹爪稳定时间，**不含**从当前位姿到预抓点的空行程。节拍预算逐相位统计 `perceive`、`align_a7`、`approach`、`descend`、`close`、`lift`、`transfer`、`open`：当 `pipeline.py` 的 `auto_yaw` 或 `grasp.graspgen` 可执行模式需要执行前原地转 A7（传入 `a7_align_deg`，绝对角 >0.5°）时，`align_a7` 作为**待实测缺口**入账（不计 0 秒），`cycle_decision` 不会给出 `fits`；缺 `perception_s` 或 `from_pose_mm` 同样只给 `unknown`，已知相位合计超 30 s 则直接 `over`。
 
 **节拍是个真问题**：预抓 100 mm 按 5 mm/s 下降，单这一段就 20 s，加抬升 12 s、转移若干秒，30 s 目标结构上就达不到。下降速度必须先实测再定，下降段保持低速、空行程提速是唯一出路。
 
