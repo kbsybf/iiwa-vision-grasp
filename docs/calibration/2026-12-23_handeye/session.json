@@ -1,0 +1,17 @@
+{
+  "cols": 8,
+  "rows": 8,
+  "square_mm": 12.0,
+  "end_frame": "flange",
+  "world_reference": "World",
+  "length_unit": "mm",
+  "angle_unit": "deg",
+  "schema_version": 1,
+  "camera_sn": "207000120550",
+  "setup": "eye-to-hand",
+  "euler_definition": "Rz(A) @ Ry(B) @ Rx(C)",
+  "stored_translation_unit": "mm",
+  "preview_rotation_deg": 180,
+  "saved_image_orientation": "original SDK",
+  "created_utc": "2026-12-23T07:37:15.245986+00:00"
+}
